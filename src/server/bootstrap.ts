@@ -14,6 +14,9 @@ import argon2 from "argon2";
 
 import { BOARD_TEMPLATES } from "../../prisma/board-templates";
 import { ensureDefaultChartOfAccounts } from "~/server/services/accounting/chart-of-accounts";
+import { generateContractInvoices } from "~/server/services/accounting/contract-billing";
+import { generateDueRecurringExpenses } from "~/server/services/accounting/recurring";
+import { ensureDefaultTemplates } from "~/server/services/documents/load";
 import { db } from "~/server/db";
 
 const WORKSPACE_NAME = process.env.APP_WORKSPACE_NAME ?? "MexCode";
@@ -93,9 +96,28 @@ export async function bootstrap() {
     await ensureSettings();
     await ensureDefaultChartOfAccounts(db);
     await ensureTemplatesAndRules();
+    await ensureDefaultTemplates(db);
     await ensureAdmin();
   } catch (error) {
     // Never take the server down over setup; the health check reports DB state.
     console.error("[bootstrap] First-run setup failed:", error);
   }
+  startRecurringExpenseTimer();
+}
+
+/**
+ * Subscriptions bill even when nobody opens Accounting: generate due
+ * recurring expenses at boot and every six hours (also run on page loads).
+ */
+function startRecurringExpenseTimer() {
+  const run = () => {
+    generateDueRecurringExpenses(db)
+      .then((n) => n && console.log(`[recurring] generated ${n} expense(s)`))
+      .catch((error: unknown) => console.error("[recurring] generation failed", error));
+    generateContractInvoices(db)
+      .then((list) => list.length && console.log(`[billing] drafted ${list.length} contract invoice(s)`))
+      .catch((error: unknown) => console.error("[billing] contract invoicing failed", error));
+  };
+  void run();
+  setInterval(run, 6 * 60 * 60 * 1000).unref();
 }

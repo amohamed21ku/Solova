@@ -8,10 +8,12 @@ import {
   FolderKanban,
   History,
   LayoutDashboard,
+  Palette,
   Settings,
   SquareKanban,
   StickyNote,
   Users,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -43,7 +45,12 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: "/time", label: "Time", icon: Clock },
       { href: "/accounting", label: "Accounting", icon: Calculator },
+      { href: "/accounting/designer", label: "Document designer", icon: Palette },
     ],
+  },
+  {
+    label: "You",
+    items: [{ href: "/earnings", label: "My earnings", icon: Wallet }],
   },
   {
     label: "Team",
@@ -54,11 +61,15 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   },
 ];
 
+const ALL_HREFS = GROUPS.flatMap((g) => g.items.map((i) => i.href));
+
 const SETTINGS: NavItem = { href: "/settings", label: "Settings", icon: Settings };
 
 function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
   const { href, label, icon: Icon } = item;
-  const active = pathname === href || pathname.startsWith(`${href}/`);
+  const matches = (h: string) => pathname === h || pathname.startsWith(`${h}/`);
+  // The most specific item wins (Accounting vs. Accounting → Designer).
+  const active = matches(href) && !ALL_HREFS.some((h) => h.length > href.length && h.startsWith(href) && matches(h));
   return (
     <Link
       href={href}
@@ -84,8 +95,10 @@ export function Wordmark({ className }: { className?: string }) {
   );
 }
 
-export function Sidebar() {
+/** `showEarnings`: the signed-in user is a partner who shares in payments. */
+export function Sidebar({ showEarnings = false }: { showEarnings?: boolean }) {
   const pathname = usePathname();
+  const groups = GROUPS.filter((g) => g.label !== "You" || showEarnings);
 
   return (
     <nav
@@ -97,7 +110,7 @@ export function Sidebar() {
       </Link>
 
       <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 pt-3 pb-3">
-        {GROUPS.map((group) => (
+        {groups.map((group) => (
           <div key={group.label}>
             <p className="mb-1 px-2.5 text-sm text-ink-subtle">{group.label}</p>
             <ul className="flex flex-col gap-0.5">
