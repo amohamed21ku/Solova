@@ -42,7 +42,7 @@ export function ClosingCard({
 
   function toggleClause(text: string, on: boolean) {
     const kept = state.terms.split("\n").filter((l) => l.trim() && l.trim() !== text);
-    onChange(writeText(state, "terms", (on ? [...kept, text] : kept).join("\n"), { main: writing.main, lang: writing.main }));
+    onChange(writeText(state, "terms", (on ? [...kept, text] : kept).join("\n"), { ...writing, lang: writing.main }));
   }
 
   return (

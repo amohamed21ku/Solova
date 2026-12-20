@@ -21,7 +21,9 @@ import { QUOTATION_BADGE } from "~/components/documents/status";
 import { editorPayload, editorToDocInput, parseBranchCount, saveProblem } from "~/components/documents/editor/model";
 import { SalesDocEditor } from "~/components/documents/sales-doc-editor";
 import { SaveTemplateDialog } from "~/components/documents/save-template-dialog";
+import { TranslateButton } from "~/components/documents/translate-button";
 import { useClientProfile, usePreview, useSalesDocState } from "~/components/documents/use-sales-doc";
+import { useTranslate } from "~/components/documents/use-translate";
 import { Field } from "~/components/shared/field";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -81,11 +83,13 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
   const [rejectOpen, setRejectOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
 
+  const status = saved?.status ?? "DRAFT";
+  const editable = isNew || ["DRAFT", "SENT", "EXPIRED"].includes(status);
+  const translate = useTranslate(state, setState, editable);
+
   if ((!isNew && isLoading) || !state) return <Skeleton className="h-[70dvh]" />;
   if (!isNew && !saved) return <p className="text-ink-secondary">Quotation not found.</p>;
 
-  const status = saved?.status ?? "DRAFT";
-  const editable = isNew || ["DRAFT", "SENT", "EXPIRED"].includes(status);
 
   /** Saves and returns the document; null when something stopped it. */
   async function save(): Promise<{ id: string; number: string } | null> {
@@ -226,6 +230,7 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
         previewError={preview.error}
         previewLang={lang}
         onPreviewLang={setPreviewLang}
+        previewTools={<TranslateButton translating={translate} />}
         saved={{ kind: "quotation", id, number: saved?.number ?? "", dirty, prepare: editable ? save : undefined }}
         onSave={editable ? () => void save() : undefined}
       >
@@ -258,6 +263,7 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
           onLang={setPreviewLang}
           readOnly={!editable}
           start={isNew ? { from: startedFrom } : null}
+          translate={translate}
         />
       </DocWorkspace>
 

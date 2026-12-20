@@ -1,8 +1,8 @@
 "use client";
 
 import { DragDropContext, Droppable, type DropResult } from "@hello-pangea/dnd";
-import { ArrowDown, ArrowUp, BookmarkPlus, Copy, List, Table2, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, BookmarkPlus, Copy, Languages, List, Table2, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "~/components/ui/dropdown-menu";
@@ -20,6 +20,7 @@ import {
   copySection,
   type EditorSection,
   editorToSections,
+  hasMachineTranslations,
   missingTranslations,
   moved,
   parseBranchCount,
@@ -37,6 +38,7 @@ import { PriceBlock } from "./editor/price-block";
 import { StartGallery } from "./editor/start-gallery";
 import { SummaryCard } from "./editor/summary-card";
 import { TextBlock } from "./editor/text-block";
+import { type Translating } from "./use-translate";
 
 /**
  * The quotation / invoice editor. From top to bottom it follows the printed
@@ -50,6 +52,7 @@ export function SalesDocEditor({
   onLang,
   readOnly,
   start,
+  translate,
 }: {
   kind: SalesKind;
   state: SalesEditorState;
@@ -60,6 +63,8 @@ export function SalesDocEditor({
   readOnly?: boolean;
   /** New documents: offer starting points. */
   start?: { from: string | null } | null;
+  /** Translating with ChatGPT, where the server can. */
+  translate?: Translating | null;
 }) {
   const utils = api.useUtils();
   const { data: settings } = api.settings.get.useQuery();
@@ -67,7 +72,8 @@ export function SalesDocEditor({
   const savePreset = api.document.savePreset.useMutation();
   const [saving, setSaving] = useState<EditorSection | null>(null);
 
-  const writing: Writing = { main: state.language, lang };
+  const machine = useMemo(() => new Set(state.options.machine ?? []), [state.options.machine]);
+  const writing: Writing = { main: state.language, lang, machine };
   const translating = lang !== state.language;
   const missing = translating ? missingTranslations(state, lang) : 0;
   const dueDays = settings?.invoiceDueDays ?? 14;
@@ -139,11 +145,21 @@ export function SalesDocEditor({
               Writing the {LANGUAGE_NAMES_EN[lang]} version.{" "}
               {missing
                 ? `${missing} ${missing === 1 ? "text is" : "texts are"} still in ${LANGUAGE_NAMES_EN[state.language]}.`
-                : "Everything is translated."}
+                : hasMachineTranslations(state, lang)
+                  ? "ChatGPT translated parts of it, so read it through before you send it."
+                  : "Everything is translated."}
             </p>
-            <Button variant="secondary" size="sm" className="bg-surface-raised" onClick={() => onLang(state.language)}>
-              Back to {LANGUAGE_NAMES_EN[state.language]}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {translate && missing ? (
+                <Button size="sm" loading={translate.busy} disabled={translate.busy} onClick={() => void translate.run([lang])}>
+                  {translate.busy ? null : <Languages aria-hidden />}
+                  {translate.busy ? "Translating" : "Translate"}
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="sm" className="bg-surface-raised" onClick={() => onLang(state.language)}>
+                Back to {LANGUAGE_NAMES_EN[state.language]}
+              </Button>
+            </div>
           </div>
         ) : null}
 
