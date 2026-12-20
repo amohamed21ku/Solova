@@ -236,6 +236,63 @@ describe("layouts saved before monthly totals existed", () => {
     for (const layout of Object.values(OLD_LAYOUTS)) expect(printed(state, layout)).toBe(printed(state, layout));
   });
 
+  /** Every layout a workspace may have: saved long ago, saved recently, or the new one. */
+  const ALL_LAYOUTS: Record<string, string> = {
+    ...OLD_LAYOUTS,
+    classic: builtinFor("QUOTATION", "classic-quotation").html,
+    modern: builtinFor("QUOTATION", "modern-quotation").html,
+  };
+  const perTransaction = () => {
+    const s = blankPriceSection("STANDARD", 20);
+    return withLines("QUOTATION", { ...s, title: "Service Fees" }, [
+      { ...s.lines[0]!, description: "Loyalty app", unitPriceMinor: 10, cycle: "ON_DEMAND", unit: "transaction" },
+    ]);
+  };
+
+  for (const [name, layout] of Object.entries(ALL_LAYOUTS)) {
+    it(`a price per transaction has no total: ${name}`, () => {
+      for (const work of [scope(), toTextBlock(scope())]) {
+        const text = printed(blank({ sections: [perTransaction(), work] }), layout);
+        expect(text).toContain("0.10 / transaction");
+        expect(text).toContain("Bug fixes");
+        expect(text).not.toMatch(/\bTotal\b|\b0\.00\b|Subtotal/);
+      }
+    });
+
+    it(`"Print the total" off takes every total away: ${name}`, () => {
+      const setup = blankPriceSection("STANDARD", 20);
+      setup.lines[0] = { ...setup.lines[0]!, description: "Set-up", unitPriceMinor: 100_000 };
+      const text = printed(blank({ sections: [setup, price(), scope()], options: { total: false } }), layout);
+      expect(text).toMatch(/Set-up.*1,000/);
+      expect(text).not.toMatch(/\bTotal\b|1,200|600|Subtotal|RECURRING CHARGES/);
+    });
+
+    it(`signature lines print once, and only when switched on: ${name}`, () => {
+      const page = (signature: boolean) =>
+        printed(blank({ sections: [price()], notes: "Thank you", options: { signature } }), layout);
+      expect(page(false)).not.toContain("Signature");
+      expect(page(true).split("Signature").length - 1).toBe(2); // ours and the client's
+    });
+  }
+
+  it("without a total, the VAT rate stands beside the price", () => {
+    for (const key of ["classic", "modern"]) {
+      for (const options of [{ total: false }, {}]) {
+        const sections = options.total === false ? [price()] : [perTransaction()];
+        expect(printed(blank({ sections, options }), ALL_LAYOUTS[key]!), key).toContain("20%");
+      }
+    }
+  });
+
+  it("an invoice always prints its total", () => {
+    const input = editorToDocInput("INVOICE", blank({ sections: [price()], options: { total: false } }), {
+      number: "INV-1",
+      client: { name: "Client" },
+    } as never);
+    const { html } = renderDocument({ html: ALL_LAYOUTS.modern!, css: "" }, buildDocumentContext(input, BUSINESS, "EN"), { fontCss: "" });
+    expect(html).toContain("600");
+  });
+
   it("say it in Turkish", () => {
     expect(printed(blank({ sections: [price()] }), OLD_LAYOUT, "TR")).toContain(
       "Ara toplam 500 KDV %20 100 Aylık toplam 600",
@@ -321,8 +378,8 @@ describe("writing a document", () => {
   });
 
   it("signature lines are optional and bank details start on for invoices only", () => {
-    expect(resolveOptions("QUOTATION", {})).toEqual({ signature: false, bankDetails: false });
-    expect(resolveOptions("INVOICE", {})).toEqual({ signature: false, bankDetails: true });
+    expect(resolveOptions("QUOTATION", {})).toEqual({ signature: false, bankDetails: false, total: true });
+    expect(resolveOptions("INVOICE", {})).toEqual({ signature: false, bankDetails: true, total: true });
     expect(resolveOptions("INVOICE", { bankDetails: false }).bankDetails).toBe(false);
   });
 

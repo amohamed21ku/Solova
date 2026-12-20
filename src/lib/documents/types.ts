@@ -99,6 +99,8 @@ export interface DocOptions {
   signature?: boolean;
   /** Bank / IBAN details (default: on for invoices, off for quotations). */
   bankDetails?: boolean;
+  /** Quotations: print what the prices add up to (default: on). Invoices always do. */
+  total?: boolean;
   /** Marks of translations made by ChatGPT and not edited since (editor/model.ts, machineMark). */
   machine?: string[];
 }
@@ -107,6 +109,7 @@ export function resolveOptions(kind: "QUOTATION" | "INVOICE", options: DocOption
   return {
     signature: options?.signature ?? false,
     bankDetails: options?.bankDetails ?? kind === "INVOICE",
+    total: kind === "INVOICE" || (options?.total ?? true),
   };
 }
 
