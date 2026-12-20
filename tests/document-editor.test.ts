@@ -249,7 +249,19 @@ describe("layouts saved before monthly totals existed", () => {
     ]);
   };
 
+  const perTransactionMonthly = (unit = "transaction") => {
+    const s = perTransaction();
+    return withLines("QUOTATION", s, [{ ...s.lines[0]!, cycle: "MONTHLY", perUse: true, unit }]);
+  };
+
   for (const [name, layout] of Object.entries(ALL_LAYOUTS)) {
+    it(`a price per transaction, billed monthly, has no total: ${name}`, () => {
+      const text = printed(blank({ sections: [perTransactionMonthly(), scope()] }), layout);
+      // Modern has the month in its own column, the others say it after the price.
+      expect(text).toContain(name === "modern" ? "Monthly 20% 0.10 / transaction" : "0.10 / transaction / month");
+      expect(text).not.toMatch(/\bTotal\b|\b0\.00\b|0\.12|Subtotal/);
+    });
+
     it(`a price per transaction has no total: ${name}`, () => {
       for (const work of [scope(), toTextBlock(scope())]) {
         const text = printed(blank({ sections: [perTransaction(), work] }), layout);
@@ -274,6 +286,25 @@ describe("layouts saved before monthly totals existed", () => {
       expect(page(true).split("Signature").length - 1).toBe(2); // ours and the client's
     });
   }
+
+  it("prices per use stay out of the total of the other prices", () => {
+    const fee = price();
+    const both = withLines("QUOTATION", fee, [...fee.lines, ...perTransactionMonthly().lines]);
+    const text = printed(blank({ sections: [both] }), ALL_LAYOUTS.modern!);
+    expect(text).toContain("Subtotal 500.00 VAT 20% 100.00 Total per month 600.00 USD");
+  });
+
+  it("prices per use are said in Turkish and Arabic, with or without a unit", () => {
+    const state = (unit?: string) => {
+      const s = withStarter(blank(), starter("q-usage"));
+      return { ...s, sections: s.sections.map((x) => ({ ...x, lines: x.lines.map((l) => (l.perUse ? { ...l, unitPriceMinor: 10, ...(unit === undefined ? {} : { unit, translations: {} }) } : l)) })) };
+    };
+    const { classic } = ALL_LAYOUTS;
+    expect(printed(state(), classic!, "TR")).toContain("0,10 / işlem / ay");
+    expect(printed(state(), classic!, "AR")).toContain("0.10 / معاملة / شهر");
+    expect(printed(state(""), classic!, "EN")).toContain("0.10 / use / month");
+    expect(printed(state(""), classic!, "TR")).toContain("0,10 / kullanım / ay");
+  });
 
   it("without a total, the VAT rate stands beside the price", () => {
     for (const key of ["classic", "modern"]) {
@@ -433,6 +464,53 @@ describe("saving, accepting and layouts", () => {
     const bill = await api.accounting.invoiceById(invoice!.id);
     expect(bill.sections.some((s) => s.kind === "CONTENT")).toBe(false);
     expect([Number(bill.subtotalMinor), Number(bill.taxMinor), Number(bill.totalMinor)]).toEqual([50_000, 10_000, 60_000]);
+  });
+
+  it("a price per use is saved, listed without a total, and counted on the invoice", async () => {
+    const api = await admin();
+    const company = await api.company.create({ name: "Caffe Del Bello", billingModel: "MONTHLY_RETAINER" });
+    const table = blankPriceSection("STANDARD", 20);
+    const state = blank({
+      companyId: company.id,
+      sections: [
+        withLines("QUOTATION", table, [
+          { ...table.lines[0]!, description: "Loyalty app", unitPriceMinor: 10, cycle: "MONTHLY", perUse: true, unit: "transaction" },
+        ]),
+      ],
+    });
+    const q = await api.quotation.create({ ...editorPayload(state), validUntil: null });
+    const saved = await api.quotation.byId(q.id);
+    expect(saved.sections[0]!.lines[0]).toMatchObject({ perUse: true, cycle: "MONTHLY", unit: "transaction" });
+    const [row] = await api.quotation.list();
+    expect([row!.totalMinor, row!.recurring]).toEqual([0, []]);
+    const copy = await api.quotation.byId((await api.quotation.duplicate(q.id)).id);
+    expect(copy.sections[0]!.lines[0]!.perUse).toBe(true);
+
+    // Even with a contract, it waits for the number instead of billing one transaction a month.
+    const { invoice, contract, scheduled } = await api.quotation.accept({
+      id: q.id,
+      lineKeys: ["0.0"],
+      createContract: true,
+      issueDate: new Date("2026-12-02"),
+    });
+    expect([Boolean(contract), scheduled]).toEqual([true, 0]);
+    const bill = await api.accounting.invoiceById(invoice!.id);
+    expect([bill.sections[0]!.lines[0]!.quantity, Number(bill.totalMinor)]).toEqual([0, 0]);
+
+    // 5,000 transactions at 0.10 = 500 + 100 KDV, printed as an ordinary quantity.
+    const line = { ...bill.sections[0]!.lines[0]!, quantity: 5000 };
+    const context = buildDocumentContext(
+      { kind: "INVOICE", number: "INV-1", issueDate: "2026-12-02", currencyCode: "USD", taxEnabled: true, client: { name: "C" }, sections: [{ ...bill.sections[0]!, lines: [line] }] } as never,
+      BUSINESS,
+      "EN",
+    );
+    expect(context.sections[0]!.lines[0]).toMatchObject({
+      quantity: "5,000",
+      unit: "transactions",
+      unitPrice: "0.10",
+      netAmount: "500.00",
+    });
+    expect(context.totals.groups.at(-1)!.total).toBe("600.00");
   });
 
   it("the invoice keeps the terms about paying, not those about the offer", async () => {

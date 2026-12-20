@@ -40,8 +40,8 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { toast } from "~/components/ui/toast";
-import { computeLine, isRecurringCycle } from "~/lib/documents/calc";
-import { cycleLabel } from "~/lib/documents/i18n";
+import { computeLine, isRate, isRecurringCycle } from "~/lib/documents/calc";
+import { cycleLabel, usageSuffix } from "~/lib/documents/i18n";
 import { type DocLang } from "~/lib/documents/types";
 import { minorUnitFactor } from "~/lib/money";
 import { api, type RouterOutputs } from "~/trpc/react";
@@ -328,7 +328,10 @@ function AcceptDialog({
   const branchCount = parseBranchCount(branches);
   const hasPerBranch = quotation.sections.some((s) => s.lines.some((l) => l.perBranch));
   const recurringChosen = quotation.sections.some((s, i) =>
-    s.lines.some((l, j) => chosen.has(`${i}.${j}`) && isRecurringCycle(l.cycle)),
+    s.lines.some((l, j) => chosen.has(`${i}.${j}`) && isRecurringCycle(l.cycle) && !isRate(l)),
+  );
+  const ratesChosen = quotation.sections.some((s, i) =>
+    s.lines.some((l, j) => chosen.has(`${i}.${j}`) && isRate(l) && l.quantity === 1),
   );
   const scheduling = createContract && scheduleRecurring && recurringChosen;
 
@@ -349,7 +352,9 @@ function AcceptDialog({
   quotation.sections.forEach((s, i) =>
     s.lines.forEach((l, j) => {
       if (!chosen.has(`${i}.${j}`)) return;
-      if (scheduling && isRecurringCycle(l.cycle)) return;
+      // What is priced per use is counted on the invoice itself.
+      if (isRate(l) && l.quantity === 1) return;
+      if (scheduling && isRecurringCycle(l.cycle) && !isRate(l)) return;
       total += computeLine(l, quotation.taxEnabled, branchCount).totalMinor;
     }),
   );
@@ -415,7 +420,11 @@ function AcceptDialog({
                           ) : null}
                         </span>
                         <span className="text-sm tabular-nums text-ink-secondary">
-                          {l.isIncluded ? "Included" : (amount.totalMinor / factor).toLocaleString()}
+                          {l.isIncluded
+                            ? "Included"
+                            : isRate(l)
+                              ? `${(l.unitPriceMinor / factor).toFixed(factor === 1 ? 0 : 2)} ${usageSuffix(l.cycle, l.unit, "EN")}`
+                              : (amount.totalMinor / factor).toLocaleString()}
                         </span>
                       </label>
                     </li>
@@ -431,6 +440,11 @@ function AcceptDialog({
               <span className="ms-1 font-normal text-ink-subtle">(per-branch lines for 1 branch)</span>
             ) : null}
           </p>
+          {ratesChosen ? (
+            <p className="text-end text-sm text-ink-subtle">
+              Prices per use start at a quantity of 0. Enter what was used on the draft invoice.
+            </p>
+          ) : null}
           {scheduling ? (
             <p className="text-end text-sm text-ink-subtle">
               Recurring lines are billed by the contract on their own dates, at the contract&apos;s branch count.

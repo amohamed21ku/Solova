@@ -182,6 +182,9 @@ model QuotationLine {
   translations   Json             @default("{}")
   /// Price is per branch: multiplied by the quotation's branch count.
   perBranch      Boolean          @default(false) @map("per_branch")
+  /// Price is per unit used ("0.10 / transaction") and billed every cycle; how
+  /// much is used is only known then, so it never counts in a total.
+  perUse         Boolean          @default(false) @map("per_use")
 
   @@index([sectionId])
   @@map("quotation_lines")

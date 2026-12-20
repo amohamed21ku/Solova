@@ -41,6 +41,7 @@ export const docLineInput = z.object({
   taxEnabled: z.boolean().default(true),
   taxRatePct: z.number().min(0).max(100).default(20),
   perBranch: z.boolean().default(false),
+  perUse: z.boolean().default(false),
   translations: translationsOf(["description", "details", "unit", "periodText"] as const),
 });
 

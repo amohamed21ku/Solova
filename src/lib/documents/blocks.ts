@@ -573,6 +573,7 @@ interface LineSeed {
   unit?: Text3;
   cycle?: BillingCycle;
   perBranch?: boolean;
+  perUse?: boolean;
   /** Print this month as the period ("December 2026"). */
   currentMonth?: boolean;
 }
@@ -592,6 +593,15 @@ export interface Starter {
 const SERVICE = t3("Monthly service", "Aylık hizmet", "خدمة شهرية");
 const BRANCH = t3("Monthly service per branch", "Şube başına aylık hizmet", "خدمة شهرية لكل فرع");
 const HOUR = t3("hour", "saat", "ساعة");
+const TRANSACTION = t3("transaction", "işlem", "معاملة");
+/** What else a price is often per; known here, so it needs no translating. */
+const UNITS = [
+  t3("order", "sipariş", "طلب"),
+  t3("user", "kullanıcı", "مستخدم"),
+  t3("device", "cihaz", "جهاز"),
+  t3("message", "mesaj", "رسالة"),
+  t3("license", "lisans", "ترخيص"),
+];
 
 export const STARTERS: Starter[] = [
   {
@@ -637,6 +647,27 @@ export const STARTERS: Starter[] = [
         details: t3("Charged for the hours worked.", "Çalışılan saat kadar ücretlendirilir.", "تُحتسب حسب الساعات المنجزة."),
         unit: HOUR,
         cycle: "ON_DEMAND",
+      },
+    ],
+    terms: ["validity", "vat", "payment"],
+  },
+  {
+    key: "q-usage",
+    kind: "QUOTATION",
+    name: "Price per use",
+    description: "A price per transaction, order or user, billed monthly",
+    blocks: ["scope", "price"],
+    lines: [
+      {
+        text: t3("Service fee", "Hizmet bedeli", "رسوم الخدمة"),
+        details: t3(
+          "Billed each month for the number recorded that month.",
+          "Her ay, o ay kaydedilen adet üzerinden faturalandırılır.",
+          "تُصدر الفاتورة كل شهر بحسب العدد المسجّل في ذلك الشهر.",
+        ),
+        unit: TRANSACTION,
+        cycle: "MONTHLY",
+        perUse: true,
       },
     ],
     terms: ["validity", "vat", "payment"],
@@ -729,6 +760,7 @@ export function starterContent(
       taxRatePct: opts.taxRatePct,
       cycle: seed.cycle ?? "ONE_TIME",
       perBranch: seed.perBranch ?? false,
+      perUse: seed.perUse ?? false,
       description: base.description ?? "",
       details: base.details ?? null,
       unit: base.unit ?? null,
@@ -781,6 +813,7 @@ const ALL_TEXTS: Text3[] = [
   ]),
   ...STARTERS.flatMap((s) => s.lines.flatMap((l) => [l.text, l.details, l.unit])),
   ...TERM_CLAUSES.map((c) => c.text),
+  ...UNITS,
   t3("Price", "Fiyat", "السعر"),
 ].filter((t): t is Text3 => Boolean(t?.en));
 

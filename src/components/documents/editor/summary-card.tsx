@@ -4,6 +4,7 @@ import { useMemo } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
+import { isRate } from "~/lib/documents/calc";
 import { labelsFor } from "~/lib/documents/i18n";
 import { type DocSection, resolveOptions } from "~/lib/documents/types";
 import { totalsView } from "~/lib/documents/view-model";
@@ -49,7 +50,7 @@ export function SummaryCard({
   );
   const printed = resolveOptions(kind, state.options).total;
   const perUse = state.sections.some(
-    (s) => s.kind !== "CONTENT" && s.lines.some((l) => l.cycle === "ON_DEMAND" && !l.isIncluded && l.unitPriceMinor > 0),
+    (s) => s.kind !== "CONTENT" && s.lines.some((l) => isRate(l) && !l.isIncluded && l.unitPriceMinor > 0),
   );
   const perBranch = state.sections.some((s) => s.lines.some((l) => l.perBranch && !l.isIncluded));
 

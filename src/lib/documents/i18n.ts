@@ -460,18 +460,30 @@ export function startingFrom(dateText: string, lang: DocLang): string {
   return `starting ${dateText}`;
 }
 
-/** Suffix after a recurring price: "/ month", "/ hour"… (empty when none). */
-export function priceSuffix(
-  cycle: BillingCycle,
-  unit: string | null | undefined,
-  lang: DocLang,
-): string {
+/** Units English counts in the plural: "5,000 transactions". Turkish and Arabic keep the word as it is. */
+const COUNTED = /^(hour|day|week|month|year|transaction|order|user|device|message|license|branch|item|page|unit)$/i;
+
+/** The unit as it stands beside a quantity. */
+export function unitAfter(quantity: number, unit: string, lang: DocLang): string {
+  if (lang !== "EN" || quantity === 1 || !COUNTED.test(unit)) return unit;
+  return unit + (/ch$/i.test(unit) ? "es" : "s");
+}
+
+/** What a price is per when nobody said: "0.10 / use". */
+const USE: Record<DocLang, string> = { EN: "use", TR: "kullanım", AR: "استخدام" };
+
+/** Suffix after a price per use: "/ transaction", "/ hour" (empty on demand without a unit). */
+export function usageSuffix(cycle: BillingCycle, unit: string | null | undefined, lang: DocLang): string {
+  return unit ? `/ ${unit}` : cycle === "ON_DEMAND" ? "" : `/ ${USE[lang]}`;
+}
+
+/** Suffix after a recurring price: "/ month", "/ week"… (empty when none). */
+export function priceSuffix(cycle: BillingCycle, lang: DocLang): string {
   const words: Record<DocLang, Partial<Record<BillingCycle, string>>> = {
     EN: { DAILY: "day", WEEKLY: "week", MONTHLY: "month", YEARLY: "year" },
     TR: { DAILY: "gün", WEEKLY: "hafta", MONTHLY: "ay", YEARLY: "yıl" },
     AR: { DAILY: "يوم", WEEKLY: "أسبوع", MONTHLY: "شهر", YEARLY: "سنة" },
   };
-  if (cycle === "ON_DEMAND" && unit) return `/ ${unit}`;
   const word = words[lang][cycle];
   return word ? `/ ${word}` : "";
 }

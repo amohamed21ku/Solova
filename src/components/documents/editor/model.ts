@@ -96,6 +96,7 @@ export function blankLine(taxRatePct: number): EditorLine {
     taxEnabled: true,
     taxRatePct,
     perBranch: false,
+    perUse: false,
     translations: {},
   };
 }
@@ -138,6 +139,7 @@ export function sectionsToEditor(sections: DocSection[]): EditorSection[] {
       startDate: dateInput(l.startDate),
       endDate: dateInput(l.endDate),
       perBranch: l.perBranch ?? false,
+      perUse: l.perUse ?? false,
       translations: l.translations ?? {},
     })),
   }));
@@ -180,6 +182,7 @@ export function editorToSections(sections: EditorSection[]) {
           taxEnabled: l.taxEnabled,
           taxRatePct: l.taxRatePct,
           perBranch: l.perBranch ?? false,
+          perUse: l.perUse ?? false,
           translations: l.translations ?? {},
         })),
     }))

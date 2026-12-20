@@ -2,7 +2,7 @@ import { marked } from "marked";
 
 import { minorUnitFactor } from "~/lib/money";
 
-import { computeLine, computeTotals, lineIsTaxed, type DocTotals, type TaxBucket } from "./calc";
+import { computeLine, computeTotals, isRate, lineIsTaxed, type DocTotals, type TaxBucket } from "./calc";
 import {
   allPricesNote,
   branchCountText,
@@ -21,6 +21,8 @@ import {
   priceSuffix,
   startingFrom,
   taxRowLabel,
+  unitAfter,
+  usageSuffix,
   type DocLabels,
 } from "./i18n";
 import {
@@ -59,7 +61,7 @@ export interface LineView {
   tax: string;
   /** Net amount with its cycle suffix, or the word "Included". */
   amount: string;
-  /** The same without "/ month", for layouts that show the period in a column. */
+  /** The same without "/ month", for layouts that show the period in a column ("0.10 / transaction"). */
   netAmount: string;
   /** Text sections: what stands beside the item ("Week 1–2", "40%"). */
   label: string;
@@ -294,7 +296,14 @@ function contentSection(section: DocSection, index: number, lang: DocLang, t: Do
 
 export function buildSections(
   sections: DocSection[],
-  opts: { lang: DocLang; currency: string; taxEnabled: boolean; t: DocLabels; branchCount?: number | null },
+  opts: {
+    lang: DocLang;
+    currency: string;
+    taxEnabled: boolean;
+    t: DocLabels;
+    branchCount?: number | null;
+    isInvoice?: boolean;
+  },
 ): SectionView[] {
   const { lang, currency, taxEnabled, t, branchCount } = opts;
   const branchesKnown = Boolean(branchCount && branchCount > 0);
@@ -319,18 +328,19 @@ export function buildSections(
         const isRecurring = line.cycle !== "ONE_TIME";
         const isPerBranch = Boolean(line.perBranch) && !line.isIncluded;
         const perBranchOpen = isPerBranch && !branchesKnown;
-        const suffix = priceSuffix(
-          line.cycle,
-          pickText(line.unit, line.translations, "unit", lang),
-          lang,
-        );
-        const branchSuffix = perBranchOpen ? ` / ${t.branch}` : "";
-        const amount = line.isIncluded
-          ? t.included
-          : `${money(a.netMinor)}${branchSuffix}${suffix ? ` ${suffix}` : ""}`;
+        // On an invoice what was used is counted: an ordinary quantity × price.
+        const perUse = !opts.isInvoice && isRate(line);
+        const net = perUse ? computeLine({ ...line, quantity: 1 }, taxEnabled, branchCount).netMinor : a.netMinor;
+        const unit = pickText(line.unit, line.translations, "unit", lang);
+        const join = (...parts: string[]) => parts.filter(Boolean).join(" ");
         const netAmount = line.isIncluded
           ? t.included
-          : `${money(a.netMinor)}${branchSuffix}${line.cycle === "ON_DEMAND" && suffix ? ` ${suffix}` : ""}`;
+          : join(
+              money(net),
+              perBranchOpen ? `/ ${t.branch}` : "",
+              perUse ? usageSuffix(line.cycle, unit, lang) : "",
+            );
+        const amount = line.isIncluded ? t.included : join(netAmount, priceSuffix(line.cycle, lang));
         const perBranchUnit = computeLine(line, taxEnabled, 1).netMinor;
         return {
           marker: section.kind === "OPTIONAL" ? optionMarker(i, lang) : String(i + 1),
@@ -338,7 +348,7 @@ export function buildSections(
           details: pickText(line.details, line.translations, "details", lang),
           period: periodText(line, lang),
           quantity: formatQuantity(line.quantity, lang),
-          unit: pickText(line.unit, line.translations, "unit", lang),
+          unit: unitAfter(line.quantity, unit, lang),
           unitPrice: line.isIncluded ? "—" : money(line.unitPriceMinor),
           discount: line.discountPct > 0 ? formatPct(line.discountPct, lang) : "",
           hasDiscount: line.discountPct > 0 && !line.isIncluded,
@@ -365,7 +375,7 @@ export function buildSections(
       const showTax = lines.some((l) => l.isTaxed);
       // One rate for everything is stated once, in the totals.
       const rates = new Set(lines.filter((l) => !l.isIncluded).map((l) => l.taxRate));
-      const hasTotal = section.kind !== "OPTIONAL" && section.lines.some((l) => l.cycle !== "ON_DEMAND");
+      const hasTotal = section.kind !== "OPTIONAL" && section.lines.some((l) => opts.isInvoice || !isRate(l));
       const defaultTitle =
         section.kind === "RECURRING"
           ? t.recurringCharges
@@ -573,11 +583,11 @@ function salesContext(
   const text = (field: "title" | "subtitle" | "subject" | "notes" | "terms" | "footerNote") =>
     pickText(input[field], input.translations, field, lang);
   const isQuote = input.kind === "QUOTATION";
-  const common = { lang, currency, taxEnabled: input.taxEnabled, t, branchCount: input.branchCount };
+  const common = { lang, currency, taxEnabled: input.taxEnabled, t, branchCount: input.branchCount, isInvoice: !isQuote };
   const branches = input.branchCount && input.branchCount > 0 ? input.branchCount : null;
   const options = resolveOptions(input.kind, input.options);
   const termsItems = textItems(text("terms"));
-  const sums = totalsView(input.sections, { ...common, paidMinor: input.paidMinor, isInvoice: !isQuote });
+  const sums = totalsView(input.sections, { ...common, paidMinor: input.paidMinor });
   const totals = options.total ? sums : withoutTotals(sums);
 
   return {
