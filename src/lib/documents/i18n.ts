@@ -69,6 +69,10 @@ const LABELS = {
     signTitle: "Title",
     signature: "Signature",
     signDate: "Date",
+    from: "From",
+    oneTime: "One-time",
+    acceptance: "Acceptance",
+    acceptanceText: "Signed by both parties, this quotation confirms the order on the terms above.",
     page: "Page",
   },
   TR: {
@@ -131,6 +135,10 @@ const LABELS = {
     signTitle: "Unvan",
     signature: "İmza",
     signDate: "Tarih",
+    from: "Düzenleyen",
+    oneTime: "Tek seferlik",
+    acceptance: "Onay",
+    acceptanceText: "Her iki tarafça imzalandığında bu teklif, yukarıdaki şartlarla siparişi onaylar.",
     page: "Sayfa",
   },
   AR: {
@@ -193,6 +201,10 @@ const LABELS = {
     signTitle: "المنصب",
     signature: "التوقيع",
     signDate: "التاريخ",
+    from: "من",
+    oneTime: "دفعة واحدة",
+    acceptance: "الموافقة",
+    acceptanceText: "بتوقيع الطرفين يُعدّ هذا العرض تأكيداً للطلب وفق الشروط أعلاه.",
     page: "صفحة",
   },
 } as const;
@@ -207,6 +219,13 @@ export const LANGUAGE_NAMES: Record<DocLang, string> = {
   EN: "English",
   TR: "Türkçe",
   AR: "العربية",
+};
+
+/** For sentences of the (English) workspace: "Writing the Turkish version". */
+export const LANGUAGE_NAMES_EN: Record<DocLang, string> = {
+  EN: "English",
+  TR: "Turkish",
+  AR: "Arabic",
 };
 
 /** Intl locale per language. Arabic keeps Latin digits and the Gregorian calendar. */
@@ -244,11 +263,20 @@ export function formatDocDateRange(from: DateLike, to: DateLike, lang: DocLang):
   return formatDocDate(a ?? b, lang);
 }
 
-/** Amount without a currency symbol: "30,000", "1.250,50" (TR), "75". */
-export function formatDocAmount(minor: number, currency: string, lang: DocLang): string {
+/**
+ * Amount without a currency symbol: "30,000", "1.250,50" (TR), "75".
+ * `decimals` keeps ".00" on whole amounts, so a column that holds one
+ * fraction lines up.
+ */
+export function formatDocAmount(
+  minor: number,
+  currency: string,
+  lang: DocLang,
+  decimals = false,
+): string {
   const factor = minorUnitFactor(currency);
   const major = minor / factor;
-  const whole = Number.isInteger(major);
+  const whole = Number.isInteger(major) && !(decimals && factor !== 1);
   const numberLocale = lang === "TR" ? "tr-TR" : "en-US";
   return new Intl.NumberFormat(numberLocale, {
     minimumFractionDigits: whole ? 0 : 2,
@@ -382,6 +410,47 @@ export function cycleLabel(cycle: BillingCycle, intervalCount: number, lang: Doc
     return n === 1 ? "Monthly" : `Every ${n} months`;
   }
   return table[lang][cycle];
+}
+
+/** What a billing cycle's total is called: "Total per month", "Aylık toplam"… */
+export function cycleTotalLabel(cycle: BillingCycle, intervalCount: number, lang: DocLang): string {
+  const n =
+    cycle === "EVERY_N_MONTHS"
+      ? Math.max(1, intervalCount || 1)
+      : cycle === "QUARTERLY"
+        ? 3
+        : cycle === "SEMI_ANNUAL"
+          ? 6
+          : 1;
+  const unit = cycle === "DAILY" ? 0 : cycle === "WEEKLY" ? 1 : cycle === "YEARLY" ? 3 : 2;
+  if (lang === "TR") {
+    return unit === 2 && n > 1 ? `${n} aylık toplam` : ["Günlük", "Haftalık", "Aylık", "Yıllık"][unit] + " toplam";
+  }
+  if (lang === "AR") {
+    return unit === 2 && n > 1
+      ? `الإجمالي ${arabicMonths(n)}`
+      : `الإجمالي ${["اليومي", "الأسبوعي", "الشهري", "السنوي"][unit]}`;
+  }
+  return unit === 2 && n > 1 ? `Total every ${n} months` : `Total per ${["day", "week", "month", "year"][unit]}`;
+}
+
+/** "month", "3 months": what follows the slash in "600 / month" on workspace lists. */
+export function cycleUnit(cycle: BillingCycle, intervalCount: number): string {
+  return cycleTotalLabel(cycle, intervalCount, "EN").replace(/^Total (per|every) /, "");
+}
+
+/** "VAT 20%", and with several rates on one document "VAT 20% on 500". */
+export function taxRowLabel(
+  taxShort: string,
+  ratePct: number,
+  base: string | null,
+  lang: DocLang,
+): string {
+  const label = `${taxShort} ${formatPct(ratePct, lang)}`;
+  if (base === null) return label;
+  if (lang === "TR") return `${label} (${base} üzerinden)`;
+  if (lang === "AR") return `${label} على ${base}`;
+  return `${label} on ${base}`;
 }
 
 /** ", starting 1 January 2028" in the right word order. */

@@ -105,6 +105,8 @@ model Settings {
   contractNumberFormat  String      @default("C-{YY}{MM}-{SEQ:2}") @map("contract_number_format")
   quotationValidityDays Int         @default(30) @map("quotation_validity_days")
   invoiceDueDays        Int         @default(14) @map("invoice_due_days")
+  /// Newest built-in document layouts already added (see ensureDefaultTemplates).
+  docLayoutVersion      Int         @default(0) @map("doc_layout_version")
   createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 

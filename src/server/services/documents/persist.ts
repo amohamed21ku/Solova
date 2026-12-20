@@ -18,9 +18,13 @@ type SectionInput = QuotationInput["sections"][number];
 function lineData(
   line: SectionInput["lines"][number],
   index: number,
+  kind: SectionInput["kind"],
   taxEnabled: boolean,
   branchCount: number | null,
 ) {
+  // Text items have no price: nothing on them may ever reach a total.
+  const text = kind === "CONTENT";
+  if (text) line = { ...line, unitPriceMinor: 0, quantity: 1, discountPct: 0, cycle: "ONE_TIME", perBranch: false, isIncluded: true, productId: null };
   const amounts = computeLine(line, taxEnabled, branchCount);
   return {
     position: index,
@@ -52,11 +56,12 @@ function sectionData(section: SectionInput, index: number) {
     title: section.title ?? null,
     description: section.description ?? null,
     optionRule: section.optionRule,
+    listStyle: section.kind === "CONTENT" ? (section.listStyle ?? "NUMBERED") : null,
     translations: (section.translations ?? {}) as Prisma.InputJsonValue,
   };
 }
 
-/** Header totals (STANDARD sections only). */
+/** Header totals: what is charged once (see computeTotals). */
 export function documentTotals(
   sections: SectionInput[],
   taxEnabled: boolean,
@@ -86,7 +91,7 @@ export async function replaceQuotationSections(
         quotationId,
         lines: {
           create: section.lines.map((line, j) => ({
-            ...lineData(line, j, taxEnabled, branchCount),
+            ...lineData(line, j, section.kind, taxEnabled, branchCount),
             productId: line.productId ?? null,
           })),
         },
@@ -110,7 +115,7 @@ export async function replaceInvoiceSections(
     if (section.lines.length) {
       await tx.invoiceLine.createMany({
         data: section.lines.map((line, j) => ({
-          ...lineData(line, j, taxEnabled, branchCount),
+          ...lineData(line, j, section.kind, taxEnabled, branchCount),
           invoiceId,
           sectionId: created.id,
           sourceType: line.productId ? ("PRODUCT" as const) : ("MANUAL" as const),

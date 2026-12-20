@@ -2,6 +2,8 @@ import { type Prisma } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
+import { termsForInvoice } from "~/lib/documents/blocks";
+import { computeTotals, isRecurringCycle } from "~/lib/documents/calc";
 import { DEFAULT_CLAUSES } from "~/lib/documents/contract-clauses";
 import { labelsFor } from "~/lib/documents/i18n";
 import { type DocLang } from "~/lib/documents/types";
@@ -15,7 +17,7 @@ import {
 } from "~/schemas/documents";
 import { generateContractInvoices } from "~/server/services/accounting/contract-billing";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
-import { sectionInclude, toDocSections } from "~/server/services/documents/load";
+import { docOptions, sectionInclude, toDocSections } from "~/server/services/documents/load";
 import {
   documentTotals,
   nextContractNumber,
@@ -53,6 +55,7 @@ function header(input: QuotationInput) {
     footerNote: input.footerNote ?? null,
     internalNotes: input.internalNotes ?? null,
     translations: (input.translations ?? {}) as Prisma.InputJsonValue,
+    options: (input.options ?? {}) as Prisma.InputJsonValue,
     branchCount: input.branchCount ?? null,
     ...documentTotals(input.sections, input.taxEnabled, input.branchCount ?? null),
   };
@@ -82,6 +85,7 @@ export const quotationRouter = createTRPCRouter({
           company: { select: { id: true, name: true } },
           invoices: { select: { id: true, invoiceNumber: true } },
           contracts: { select: { id: true, number: true } },
+          sections: sectionInclude,
         },
       });
       return rows.map((q) => ({
@@ -100,6 +104,13 @@ export const quotationRouter = createTRPCRouter({
         subtotalMinor: asNumber(q.subtotalMinor),
         taxMinor: asNumber(q.taxMinor),
         totalMinor: asNumber(q.totalMinor),
+        /** What the client pays every month, year…, KDV included. */
+        recurring: computeTotals(toDocSections(q.sections), q.taxEnabled, q.branchCount).recurring.map((r) => ({
+          cycle: r.cycle,
+          intervalCount: r.intervalCount,
+          perBranch: r.perBranch,
+          totalMinor: r.totalMinor,
+        })),
       }));
     }),
 
@@ -137,6 +148,7 @@ export const quotationRouter = createTRPCRouter({
       footerNote: q.footerNote,
       internalNotes: q.internalNotes,
       translations: q.translations,
+      options: docOptions(q.options),
       sentAt: q.sentAt,
       decidedAt: q.decidedAt,
       decisionNote: q.decisionNote,
@@ -214,6 +226,7 @@ export const quotationRouter = createTRPCRouter({
           footerNote: source.footerNote,
           internalNotes: source.internalNotes,
           translations: source.translations ?? {},
+          options: source.options ?? {},
           ...documentTotals(sections, source.taxEnabled, source.branchCount),
         },
       });
@@ -304,7 +317,8 @@ export const quotationRouter = createTRPCRouter({
         .map((s, i) => ({
           ...s,
           kind: "STANDARD" as const,
-          lines: s.lines.filter((_, j) => chosen.has(`${i}.${j}`)),
+          // Text sections (scope of work…) have nothing to bill.
+          lines: s.kind === "CONTENT" ? [] : s.lines.filter((_, j) => chosen.has(`${i}.${j}`)),
         }))
         .filter((s) => s.lines.length > 0) as QuotationInput["sections"];
       if (!picked.length) {
@@ -314,12 +328,11 @@ export const quotationRouter = createTRPCRouter({
       // With a contract, recurring lines go on its billing schedule (billed
       // every period with the branch count of the day); the first invoice
       // keeps the one-time lines.
-      const isRecurring = (cycle: string) => !["ONE_TIME", "ON_DEMAND", "DAILY"].includes(cycle);
       const schedule = input.createContract && input.scheduleRecurring;
-      const recurringLines = schedule ? picked.flatMap((s) => s.lines.filter((l) => isRecurring(l.cycle))) : [];
+      const recurringLines = schedule ? picked.flatMap((s) => s.lines.filter((l) => isRecurringCycle(l.cycle))) : [];
       const billed = (
         schedule
-          ? picked.map((s) => ({ ...s, lines: s.lines.filter((l) => !isRecurring(l.cycle)) }))
+          ? picked.map((s) => ({ ...s, lines: s.lines.filter((l) => !isRecurringCycle(l.cycle)) }))
           : picked
       ).filter((s) => s.lines.length > 0);
 
@@ -392,7 +405,7 @@ export const quotationRouter = createTRPCRouter({
             taxEnabled: q.taxEnabled,
             branchCount,
             currencyCode: q.currencyCode,
-            terms: q.terms,
+            terms: termsForInvoice(q.terms),
             footerNote: q.footerNote,
             translations: (() => {
               // Invoice keeps translated subject/terms/footer, not the offer's title.
@@ -401,7 +414,7 @@ export const quotationRouter = createTRPCRouter({
               for (const [lang, fields] of Object.entries(t)) {
                 const { subject, terms, footerNote } = fields ?? {};
                 out[lang] = Object.fromEntries(
-                  Object.entries({ subject, terms, footerNote }).filter(([, v]) => v),
+                  Object.entries({ subject, terms: termsForInvoice(terms), footerNote }).filter(([, v]) => v),
                 ) as Record<string, string>;
               }
               return out as Prisma.InputJsonValue;

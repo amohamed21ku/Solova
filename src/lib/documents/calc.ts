@@ -14,9 +14,12 @@ import { type BillingCycle, type DocLine, type DocSection } from "./types";
  * count given they are priced for one branch and the totals keep the
  * per-branch part apart, so it can print as "… + 100 / branch".
  *
- * Only STANDARD sections add up to the document total. RECURRING sections are
- * shown with their cycle but not totalled, and OPTIONAL sections are extras
- * the client may pick — both are summarised separately.
+ * STANDARD sections add up to the document total, whatever their lines'
+ * cycles (an invoice charges everything on it). RECURRING sections are
+ * totalled by cycle instead: monthly lines make a monthly total with its own
+ * KDV, one-time lines join the document total, and on-demand rates ("75 /
+ * hour") are not totalled. OPTIONAL sections are extras the client may pick,
+ * and CONTENT sections are text — neither reaches a total.
  */
 
 export interface LineAmounts {
@@ -67,6 +70,19 @@ export function computeLine(
   return { grossMinor, discountMinor, netMinor, taxMinor, totalMinor: netMinor + taxMinor };
 }
 
+/** Cycles a contract can bill on its own schedule. */
+export function isRecurringCycle(cycle: BillingCycle): boolean {
+  return cycle !== "ONE_TIME" && cycle !== "ON_DEMAND" && cycle !== "DAILY";
+}
+
+/**
+ * The kind a quotation's price table needs for its totals to come out right:
+ * once any line repeats or is on demand, the table is totalled by cycle.
+ */
+export function priceTableKind(lines: Pick<DocLine, "cycle">[]): "STANDARD" | "RECURRING" {
+  return lines.some((l) => l.cycle !== "ONE_TIME") ? "RECURRING" : "STANDARD";
+}
+
 export interface TaxBucket {
   ratePct: number;
   baseMinor: number;
@@ -78,13 +94,16 @@ export interface RecurringBucket {
   intervalCount: number;
   /** Per-branch charges while the branch count is not given. */
   perBranch: boolean;
+  grossMinor: number;
+  discountMinor: number;
   netMinor: number;
   taxMinor: number;
   totalMinor: number;
+  taxes: TaxBucket[];
 }
 
 export interface DocTotals {
-  /** STANDARD sections only. */
+  /** STANDARD sections, plus the one-time lines of RECURRING ones. */
   grossMinor: number;
   discountMinor: number;
   subtotalMinor: number;
@@ -100,6 +119,17 @@ export interface DocTotals {
   /** With branchesOpen: the STANDARD totals split into fixed and per-branch parts. */
   fixedTotalMinor: number;
   perBranchTotalMinor: number;
+}
+
+function addTax(buckets: TaxBucket[], ratePct: number, amounts: LineAmounts) {
+  let bucket = buckets.find((b) => b.ratePct === ratePct);
+  if (!bucket) {
+    bucket = { ratePct, baseMinor: 0, taxMinor: 0 };
+    buckets.push(bucket);
+    buckets.sort((a, b) => b.ratePct - a.ratePct);
+  }
+  bucket.baseMinor += amounts.netMinor;
+  bucket.taxMinor += amounts.taxMinor;
 }
 
 export function computeTotals(
@@ -121,53 +151,55 @@ export function computeTotals(
     fixedTotalMinor: 0,
     perBranchTotalMinor: 0,
   };
-  const taxes = new Map<number, TaxBucket>();
   const recurring = new Map<string, RecurringBucket>();
 
   for (const section of sections) {
+    if (section.kind === "CONTENT") continue;
     for (const line of section.lines) {
       const a = computeLine(line, docTaxEnabled, branchCount);
+      const taxed = lineIsTaxed(line, docTaxEnabled);
       const openBranch = open && Boolean(line.perBranch) && !line.isIncluded;
-      if (openBranch && section.kind !== "OPTIONAL") totals.branchesOpen = true;
-      if (section.kind === "STANDARD") {
+      if (section.kind === "OPTIONAL") {
+        totals.optionalMinor += a.netMinor;
+        continue;
+      }
+      if (openBranch) totals.branchesOpen = true;
+      if (section.kind === "STANDARD" || line.cycle === "ONE_TIME") {
         if (openBranch) totals.perBranchTotalMinor += a.totalMinor;
         else totals.fixedTotalMinor += a.totalMinor;
         totals.grossMinor += a.grossMinor;
         totals.discountMinor += a.discountMinor;
         totals.subtotalMinor += a.netMinor;
         totals.taxMinor += a.taxMinor;
-        if (a.taxMinor > 0 || lineIsTaxed(line, docTaxEnabled)) {
-          const bucket = taxes.get(line.taxRatePct) ?? {
-            ratePct: line.taxRatePct,
-            baseMinor: 0,
-            taxMinor: 0,
-          };
-          bucket.baseMinor += a.netMinor;
-          bucket.taxMinor += a.taxMinor;
-          taxes.set(line.taxRatePct, bucket);
-        }
-      } else if (section.kind === "RECURRING") {
-        const key = `${line.cycle}:${line.cycle === "EVERY_N_MONTHS" ? line.intervalCount : 1}:${openBranch}`;
-        const bucket = recurring.get(key) ?? {
-          cycle: line.cycle,
-          intervalCount: line.cycle === "EVERY_N_MONTHS" ? line.intervalCount : 1,
-          perBranch: openBranch,
-          netMinor: 0,
-          taxMinor: 0,
-          totalMinor: 0,
-        };
-        bucket.netMinor += a.netMinor;
-        bucket.taxMinor += a.taxMinor;
-        bucket.totalMinor += a.totalMinor;
-        recurring.set(key, bucket);
-      } else {
-        totals.optionalMinor += a.netMinor;
+        if (taxed) addTax(totals.taxes, line.taxRatePct, a);
+        continue;
       }
+      // "Included" lines add nothing, and on-demand rates have no total.
+      if (line.isIncluded || line.cycle === "ON_DEMAND") continue;
+      const intervalCount = line.cycle === "EVERY_N_MONTHS" ? line.intervalCount : 1;
+      const key = `${line.cycle}:${intervalCount}:${openBranch}`;
+      const bucket = recurring.get(key) ?? {
+        cycle: line.cycle,
+        intervalCount,
+        perBranch: openBranch,
+        grossMinor: 0,
+        discountMinor: 0,
+        netMinor: 0,
+        taxMinor: 0,
+        totalMinor: 0,
+        taxes: [],
+      };
+      bucket.grossMinor += a.grossMinor;
+      bucket.discountMinor += a.discountMinor;
+      bucket.netMinor += a.netMinor;
+      bucket.taxMinor += a.taxMinor;
+      bucket.totalMinor += a.totalMinor;
+      if (taxed) addTax(bucket.taxes, line.taxRatePct, a);
+      recurring.set(key, bucket);
     }
   }
 
   totals.totalMinor = totals.subtotalMinor + totals.taxMinor;
-  totals.taxes = [...taxes.values()].sort((a, b) => b.ratePct - a.ratePct);
   totals.recurring = [...recurring.values()];
   return totals;
 }

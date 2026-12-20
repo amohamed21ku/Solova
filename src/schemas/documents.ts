@@ -4,6 +4,7 @@ import {
   BILLING_CYCLES,
   DOC_LANGUAGES,
   DOCUMENT_KINDS,
+  LIST_STYLES,
   OPTION_RULES,
   SECTION_KINDS,
 } from "~/lib/documents/types";
@@ -48,9 +49,16 @@ export const docSectionInput = z.object({
   title: text(300),
   description: text(2000),
   optionRule: z.enum(OPTION_RULES).default("ANY"),
+  /** Text sections only. */
+  listStyle: z.enum(LIST_STYLES).optional().nullable(),
   translations: translationsOf(["title", "description"] as const),
   lines: z.array(docLineInput).max(200),
 });
+
+export const docOptionsInput = z
+  .object({ signature: z.boolean().optional(), bankDetails: z.boolean().optional() })
+  .optional()
+  .nullable();
 
 const docTextInput = {
   title: text(200),
@@ -81,6 +89,7 @@ const salesDocBase = {
   /** Branches covered; empty keeps per-branch prices "per branch". */
   branchCount: z.number().int().min(1).max(100_000).optional().nullable(),
   templateId: uuid.optional().nullable(),
+  options: docOptionsInput,
   sections: z.array(docSectionInput).min(1).max(30),
   ...docTextInput,
 };
@@ -118,6 +127,38 @@ export const acceptQuotationInput = z.object({
 });
 
 export const documentKind = z.enum(DOCUMENT_KINDS);
+
+/** A document's content without its client, dates and number: what a saved template holds. */
+export const documentPresetPayload = z.object({
+  language: docLanguage,
+  currencyCode: z.string().length(3).optional().nullable(),
+  taxEnabled: z.boolean(),
+  templateId: uuid.optional().nullable(),
+  options: docOptionsInput,
+  sections: z.array(docSectionInput).max(30),
+  ...docTextInput,
+});
+export type DocumentPresetPayload = z.infer<typeof documentPresetPayload>;
+
+const presetName = z.string().trim().min(1, "Give it a name").max(120);
+
+export const presetInput = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("DOCUMENT"),
+    /** Replaces this template instead of adding one. */
+    id: uuid.optional(),
+    name: presetName,
+    kind: z.enum(["QUOTATION", "INVOICE"]),
+    isDefault: z.boolean().default(false),
+    payload: documentPresetPayload,
+  }),
+  z.object({
+    type: z.literal("SECTION"),
+    id: uuid.optional(),
+    name: presetName,
+    payload: docSectionInput,
+  }),
+]);
 
 export const templateInput = z.object({
   name: z.string().trim().min(1).max(120),

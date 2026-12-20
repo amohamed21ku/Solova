@@ -56,13 +56,16 @@ enum BillingCycle {
   @@map("billing_cycle")
 }
 
-/// STANDARD lines add up to the document total; RECURRING lines are listed
-/// with their cycle but not totalled; OPTIONAL lines are extras the client
-/// may pick (see OptionRule).
+/// STANDARD lines all add up to the document total, whatever their cycle.
+/// RECURRING sections are totalled by billing cycle ("Total per month"); their
+/// one-time lines join the document total. OPTIONAL lines are extras the
+/// client may pick (see OptionRule). CONTENT sections are text (scope of work,
+/// timeline, …): their lines have no prices and never reach a total.
 enum DocSectionKind {
   STANDARD
   RECURRING
   OPTIONAL
+  CONTENT
 
   @@map("doc_section_kind")
 }
@@ -109,6 +112,8 @@ model Quotation {
   /// Never printed.
   internalNotes String?           @map("internal_notes")
   translations  Json              @default("{}")
+  /// What is printed besides the content: { "signature": true, "bankDetails": false }.
+  options       Json              @default("{}")
   templateId    String?           @map("template_id") @db.Uuid
   template      DocumentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
   sentAt        DateTime?         @map("sent_at") @db.Timestamptz(6)
@@ -137,6 +142,8 @@ model QuotationSection {
   title        String?
   description  String?
   optionRule   OptionRule     @default(ANY) @map("option_rule")
+  /// CONTENT sections: NUMBERED, BULLETS, CHECKS, CROSSES, LABELS or PLAIN.
+  listStyle    String?        @map("list_style")
   translations Json           @default("{}")
 
   lines QuotationLine[]
@@ -199,6 +206,32 @@ model DocumentTemplate {
 
   @@index([kind])
   @@map("document_templates")
+}
+
+/// What people save to start from: a whole document's content (DOCUMENT) or
+/// one section (SECTION). Content only — the printed look is DocumentTemplate.
+enum DocPresetType {
+  DOCUMENT
+  SECTION
+
+  @@map("doc_preset_type")
+}
+
+model DocumentPreset {
+  id        String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  type      DocPresetType
+  /// DOCUMENT presets belong to one kind; null = any.
+  kind      DocumentKind?
+  /// Validated by documentPresetPayload / docSectionInput (schemas/documents.ts).
+  payload   Json
+  /// New documents of this kind start from it.
+  isDefault Boolean       @default(false) @map("is_default")
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([type, kind])
+  @@map("document_presets")
 }
 
 /// Number of branches a contract covers, from a date on. The latest row on or

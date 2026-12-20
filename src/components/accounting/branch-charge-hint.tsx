@@ -2,13 +2,10 @@
 
 import { Building2, Plus } from "lucide-react";
 
-import {
-  blankLine,
-  blankSection,
-  type SalesEditorState,
-} from "~/components/documents/sales-doc-editor";
+import { blankLine, blankPriceSection, commonTaxRate, type SalesEditorState } from "~/components/documents/editor/model";
 import { Button } from "~/components/ui/button";
 import { branchesLabel, branchMonthlyMinor } from "~/lib/billing";
+import { branchChargeText } from "~/lib/documents/blocks";
 import { formatMinor } from "~/lib/money";
 import { api } from "~/trpc/react";
 
@@ -40,23 +37,28 @@ export function BranchChargeHint({
   if (!charges.length) return null;
 
   const currency = state.currencyCode || company?.currencyCode || "USD";
-  const month = new Date(state.issueDate || Date.now()).toLocaleDateString(undefined, { month: "long", year: "numeric" });
 
   function add(charge: (typeof charges)[number]) {
-    const defaults = {
-      taxEnabled: settings?.taxEnabledByDefault ?? true,
-      taxRatePct: settings?.defaultTaxRatePct ?? 20,
-    };
+    const rate = commonTaxRate(state) ?? settings?.defaultTaxRatePct ?? 20;
+    const { base, translations } = branchChargeText(state.language, new Date(state.issueDate || Date.now()));
     const line = {
-      ...blankLine(defaults),
-      description: `${charge.name}, per branch — ${month}`,
+      ...blankLine(rate),
+      ...base,
+      translations,
+      // A contract's own title says more than "Monthly service per branch".
+      ...(charge.contractId ? { description: charge.name, details: base.description } : {}),
       unitPriceMinor: charge.priceMinor,
       perBranch: true,
     };
+    if (charge.contractId) {
+      line.translations = Object.fromEntries(
+        Object.entries(translations).map(([lang, t]) => [lang, { details: t?.description, periodText: t?.periodText }]),
+      );
+    }
     const sections = [...state.sections];
     const i = sections.findIndex((s) => s.kind === "STANDARD");
     if (i === -1) {
-      sections.unshift({ ...blankSection("STANDARD", defaults), lines: [line] });
+      sections.unshift({ ...blankPriceSection("STANDARD", rate), lines: [line] });
     } else {
       const lines = sections[i]!.lines.filter((l) => l.description.trim());
       sections[i] = { ...sections[i]!, lines: [...lines, line] };
@@ -70,7 +72,7 @@ export function BranchChargeHint({
   }
 
   return (
-    <div className="glass-card mb-4 space-y-2 px-4 py-3 text-md">
+    <div className="glass-card mb-3 space-y-2 px-4 py-3 text-md">
       <p className="flex items-center gap-2 text-ink">
         <Building2 aria-hidden className="size-4 text-icon-subtle" />
         {company?.name} is billed per branch. Add the monthly charge:

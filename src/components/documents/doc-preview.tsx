@@ -1,11 +1,17 @@
 "use client";
 
-import { Download, ExternalLink, FileText } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, FileText } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/components/ui/dropdown-menu";
 import { toast } from "~/components/ui/toast";
-import { LANGUAGE_NAMES } from "~/lib/documents/i18n";
+import { LANGUAGE_NAMES_EN } from "~/lib/documents/i18n";
 import { DOC_LANGUAGES, type DocLang } from "~/lib/documents/types";
 import { cn } from "~/lib/utils";
 
@@ -87,7 +93,7 @@ export function LanguageSwitch({
           type="button"
           role="radio"
           aria-checked={value === lang}
-          title={LANGUAGE_NAMES[lang]}
+          title={LANGUAGE_NAMES_EN[lang]}
           onClick={() => onChange(lang)}
           className={cn(
             "cursor-pointer rounded-xs font-medium transition-[background-color,color]",
@@ -104,62 +110,98 @@ export function LanguageSwitch({
   );
 }
 
-/** PDF download / print-view links for a saved document. */
+export type DocumentKindPath = "quotation" | "invoice" | "contract";
+
+/** PDF download, and the ways to open the document in a tab. Saves pending changes first. */
 export function DocumentActions({
   kind,
   id,
   lang,
   number,
+  dirty,
+  prepare,
 }: {
-  kind: "quotation" | "invoice" | "contract";
-  id: string;
+  kind: DocumentKindPath;
+  id: string | null;
   lang: DocLang;
   number: string;
+  dirty: boolean;
+  prepare?: () => Promise<{ id: string; number: string } | null>;
 }) {
   const [busy, setBusy] = useState(false);
-  const base = `/api/documents/${kind}/${id}?lang=${lang}`;
+  const blocked = (dirty || !id) && !prepare;
+  const url = (docId: string) => `/api/documents/${kind}/${docId}?lang=${lang}`;
+  const ready = async () => (dirty || !id ? ((await prepare?.()) ?? null) : { id, number });
 
   async function download() {
     setBusy(true);
+    let doc: { id: string; number: string } | null = null;
     try {
-      const res = await fetch(`${base}&download=1`);
+      doc = await ready();
+      if (!doc) return;
+      const res = await fetch(`${url(doc.id)}&download=1`);
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error ?? "Could not create the PDF");
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
+      const blob = URL.createObjectURL(await res.blob());
       const a = document.createElement("a");
-      a.href = url;
-      a.download = `${number}-${lang.toLowerCase()}.pdf`;
+      a.href = blob;
+      a.download = `${doc.number}-${lang.toLowerCase()}.pdf`;
       a.click();
-      URL.revokeObjectURL(url);
+      URL.revokeObjectURL(blob);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not create the PDF");
-      window.open(`${base}&format=html`, "_blank", "noopener");
+      if (doc) window.open(`${url(doc.id)}&format=html`, "_blank", "noopener");
     } finally {
       setBusy(false);
     }
   }
 
+  async function open(suffix: string) {
+    // The tab has to open within the click, or the browser blocks it.
+    const tab = window.open("", "_blank");
+    const doc = await ready();
+    if (!doc) return tab?.close();
+    if (tab) tab.location.href = `${url(doc.id)}${suffix}`;
+  }
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" onClick={download} loading={busy}>
-        <Download aria-hidden />
-        PDF ({LANGUAGE_NAMES[lang]})
+    <div className="flex items-center">
+      <Button
+        variant="secondary"
+        className="rounded-e-none pe-3"
+        onClick={() => void download()}
+        loading={busy}
+        disabled={busy || blocked}
+        title={blocked ? "Save first" : `Download the ${LANGUAGE_NAMES_EN[lang]} PDF`}
+      >
+        {busy ? null : <Download aria-hidden />}
+        PDF <span className="text-ink-subtle">{lang}</span>
       </Button>
-      <Button variant="secondary" size="sm" asChild>
-        <a href={`${base}`} target="_blank" rel="noopener">
-          <FileText aria-hidden />
-          Open PDF
-        </a>
-      </Button>
-      <Button variant="ghost" size="sm" asChild>
-        <a href={`${base}&format=html`} target="_blank" rel="noopener" title="Printable page (Ctrl+P → Save as PDF)">
-          <ExternalLink aria-hidden />
-          Print view
-        </a>
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="secondary"
+            size="icon"
+            className="w-8 rounded-s-none border-s border-line"
+            disabled={busy || blocked}
+            aria-label="Other ways to open the PDF"
+          >
+            <ChevronDown aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => void open("")}>
+            <FileText aria-hidden className="size-4" />
+            Open PDF in a tab
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void open("&format=html")}>
+            <ExternalLink aria-hidden className="size-4" />
+            Open printable page
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

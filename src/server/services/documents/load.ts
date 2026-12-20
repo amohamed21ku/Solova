@@ -5,12 +5,14 @@ import { type Prisma } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 
 import { env } from "~/env";
-import { builtinFor } from "~/lib/documents/builtin-templates";
+import { builtinFor, LAYOUT_VERSION } from "~/lib/documents/builtin-templates";
+import { isRecurringCycle } from "~/lib/documents/calc";
 import {
   type BusinessProfile,
   type ClientProfile,
   type ContractDocInput,
   type DocLang,
+  type DocOptions,
   type DocSection,
   type DocumentKind,
   type SalesDocInput,
@@ -120,6 +122,7 @@ type DbSection = {
   title: string | null;
   description: string | null;
   optionRule: DocSection["optionRule"];
+  listStyle: string | null;
   translations: Prisma.JsonValue;
   lines: DbLine[];
 };
@@ -136,6 +139,7 @@ export function toDocSections(sections: DbSection[]): DocSection[] {
     title: s.title,
     description: s.description,
     optionRule: s.optionRule,
+    listStyle: s.listStyle as DocSection["listStyle"],
     translations: json<Translations<"title" | "description">>(s.translations),
     lines: s.lines.map((l) => ({
       id: l.id,
@@ -170,6 +174,8 @@ export const sectionInclude = {
 const docTranslations = (value: Prisma.JsonValue) =>
   json<Translations<"title" | "subtitle" | "subject" | "notes" | "terms" | "footerNote">>(value);
 
+export const docOptions = (value: Prisma.JsonValue): DocOptions => json<DocOptions>(value) ?? {};
+
 export async function loadQuotationDoc(db: Tx, id: string) {
   const q = await db.quotation.findUnique({
     where: { id },
@@ -185,6 +191,7 @@ export async function loadQuotationDoc(db: Tx, id: string) {
     currencyCode: q.currencyCode,
     taxEnabled: q.taxEnabled,
     branchCount: q.branchCount,
+    options: docOptions(q.options),
     title: q.title,
     subtitle: q.subtitle,
     subject: q.subject,
@@ -219,6 +226,7 @@ export async function loadInvoiceDoc(db: Tx, id: string) {
     currencyCode: inv.currencyCode,
     taxEnabled: inv.taxEnabled,
     branchCount: inv.branchCount,
+    options: docOptions(inv.options),
     title: inv.title,
     subtitle: inv.subtitle,
     subject: inv.subject,
@@ -248,7 +256,7 @@ export async function loadContractDoc(db: Tx, id: string) {
   const settings = await db.settings.findUnique({ where: { id: 1 } });
   const branchCount = currentBranchCount(c.branchCounts, todayUtc(settings?.timezone ?? "UTC"));
   // The contract's own billing schedule replaces the offer's recurring
-  // section (it holds today's prices).
+  // lines (it holds today's prices).
   const scheduled: DocSection | null = c.billingItems.length
     ? {
         kind: "RECURRING",
@@ -273,9 +281,14 @@ export async function loadContractDoc(db: Tx, id: string) {
       }
     : null;
   const offerSections = c.quotation
-    ? toDocSections(c.quotation.sections).filter(
-        (s) => s.kind !== "OPTIONAL" && !(scheduled && s.kind === "RECURRING"),
-      )
+    ? toDocSections(c.quotation.sections)
+        .filter((s) => s.kind !== "OPTIONAL")
+        .map((s) =>
+          scheduled && s.kind === "RECURRING"
+            ? { ...s, lines: s.lines.filter((l) => !isRecurringCycle(l.cycle)) }
+            : s,
+        )
+        .filter((s) => s.lines.length > 0 || s.kind === "CONTENT")
     : [];
   const input: ContractDocInput = {
     kind: "CONTRACT",
@@ -333,13 +346,25 @@ export async function resolveTemplate(
   return { id: null, name: builtin.name, html: builtin.html, css: builtin.css };
 }
 
-/** First boot: one editable copy of each built-in layout, marked default. */
+/**
+ * Adds the built-in layouts as editable templates and makes them the default:
+ * on first boot, and once more whenever LAYOUT_VERSION is raised. Layouts that
+ * already exist — customised or not — stay in the list untouched, and picking
+ * another default afterwards sticks.
+ */
 export async function ensureDefaultTemplates(db: Tx) {
+  const settings = await db.settings.findUnique({ where: { id: 1 }, select: { docLayoutVersion: true } });
+  const outdated = (settings?.docLayoutVersion ?? 0) < LAYOUT_VERSION;
   for (const kind of ["QUOTATION", "INVOICE", "CONTRACT"] as const) {
-    if (await db.documentTemplate.findFirst({ where: { kind } })) continue;
+    if (!outdated && (await db.documentTemplate.findFirst({ where: { kind } }))) continue;
     const b = builtinFor(kind);
+    if (await db.documentTemplate.findFirst({ where: { kind, builtinKey: b.key } })) continue;
+    await db.documentTemplate.updateMany({ where: { kind }, data: { isDefault: false } });
     await db.documentTemplate.create({
       data: { name: b.name, kind, html: b.html, css: b.css, isDefault: true, builtinKey: b.key },
     });
+  }
+  if (settings && outdated) {
+    await db.settings.update({ where: { id: 1 }, data: { docLayoutVersion: LAYOUT_VERSION } });
   }
 }

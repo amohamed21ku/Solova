@@ -1,11 +1,14 @@
 import { marked } from "marked";
 
-import { computeLine, computeTotals, lineIsTaxed } from "./calc";
+import { minorUnitFactor } from "~/lib/money";
+
+import { computeLine, computeTotals, lineIsTaxed, type DocTotals, type TaxBucket } from "./calc";
 import {
   allPricesNote,
   branchCountText,
   currencyShort,
   cycleLabel,
+  cycleTotalLabel,
   formatDocAmount,
   formatDocDate,
   formatDocDateRange,
@@ -17,6 +20,7 @@ import {
   optionMarker,
   priceSuffix,
   startingFrom,
+  taxRowLabel,
   type DocLabels,
 } from "./i18n";
 import {
@@ -27,6 +31,7 @@ import {
   type DocSection,
   type DocumentInput,
   pickText,
+  resolveOptions,
   type SalesDocInput,
 } from "./types";
 
@@ -54,6 +59,10 @@ export interface LineView {
   tax: string;
   /** Net amount with its cycle suffix, or the word "Included". */
   amount: string;
+  /** The same without "/ month", for layouts that show the period in a column. */
+  netAmount: string;
+  /** Text sections: what stands beside the item ("Week 1–2", "40%"). */
+  label: string;
   total: string;
   isIncluded: boolean;
   isRecurring: boolean;
@@ -69,6 +78,14 @@ export interface SectionView {
   isStandard: boolean;
   isRecurring: boolean;
   isOptional: boolean;
+  /** A text section (scope of work, timeline…): items without prices. */
+  isContent: boolean;
+  /** Text sections: NUMBERED, BULLETS, CHECKS, CROSSES, LABELS or PLAIN. */
+  listStyle: string;
+  /** Text sections: some item has details under its title. */
+  hasDetails: boolean;
+  /** Text sections: many short items, which read better in two columns. */
+  twoColumns: boolean;
   title: string;
   description: string;
   /** Option-rule sentence for optional sections. */
@@ -77,6 +94,10 @@ export interface SectionView {
   showQuantity: boolean;
   showDiscount: boolean;
   showTax: boolean;
+  /** Lines differ in KDV rate (or have no total to state it in). */
+  showTaxColumn: boolean;
+  /** True on the last price table: where layouts print totals.groups. */
+  showGroupsAfter: boolean;
   /** Columns in the table, for colspan in total rows. */
   columnCount: number;
   /** True on the last STANDARD section — templates print totals after it. */
@@ -85,7 +106,21 @@ export interface SectionView {
   lines: LineView[];
 }
 
+/** One total the client pays at one rhythm: once, every month, every year… */
+export interface TotalsGroupView {
+  /** "One-time", "Monthly"… — for documents with more than one group. */
+  title: string;
+  isRecurring: boolean;
+  /** How the total comes about: subtotal, discount, KDV. Empty = total only. */
+  rows: { label: string; amount: string }[];
+  totalLabel: string;
+  total: string;
+}
+
 export interface TotalsView {
+  groups: TotalsGroupView[];
+  hasGroups: boolean;
+  severalGroups: boolean;
   hasLines: boolean;
   hasDiscount: boolean;
   hasTax: boolean;
@@ -112,15 +147,35 @@ export interface DocumentContext {
   isRtl: boolean;
   locale: string;
   t: DocLabels;
-  brand: { color: string };
+  /** onColor is readable on top of color: white, or near-black on light accents. */
+  brand: { color: string; onColor: string };
   business: BusinessProfile & { displayName: string };
   client: ClientProfile & { displayName: string; addressLines: string[]; contactLine: string };
   doc: Record<string, string | boolean | number>;
   sections: SectionView[];
   hasSections: boolean;
+  /** Notes and terms, one entry per line, without typed numbering. */
+  notesItems: string[];
+  termsItems: string[];
+  /** More than one term: numbered; a lot of them: in two columns. */
+  severalTerms: boolean;
+  longTerms: boolean;
   totals: TotalsView;
   /** Contracts only: clauses rendered from Markdown. */
   bodyHtml?: string;
+}
+
+/** White or near-black, whichever has more contrast on `hex`. */
+export function readableOn(hex: string): string {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return "#ffffff";
+  const [r, g, b] = m.slice(1).map((x) => {
+    const c = parseInt(x, 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  // Contrast of white vs. near-black (#15181e, luminance ≈ 0.009).
+  return 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.059 ? "#ffffff" : "#15181e";
 }
 
 function clientView(client: ClientProfile) {
@@ -152,17 +207,106 @@ function periodText(line: DocSection["lines"][number], lang: DocLang): string {
   return base;
 }
 
+/** Some amount has cents, so every amount prints them. */
+function usesDecimals(
+  sections: DocSection[],
+  currency: string,
+  taxEnabled: boolean,
+  branchCount?: number | null,
+): boolean {
+  const factor = minorUnitFactor(currency);
+  return sections.some(
+    (s) =>
+      s.kind !== "CONTENT" &&
+      s.lines.some((l) => {
+        if (l.isIncluded) return false;
+        const a = computeLine(l, taxEnabled, branchCount);
+        return [l.unitPriceMinor, a.grossMinor, a.netMinor, a.taxMinor].some((m) => m % factor !== 0);
+      }),
+  );
+}
+
+/** "1. Payment within 14 days" / "- …" → "Payment within 14 days". */
+export function textItems(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:[-–•*]|\(?\d{1,2}[.)])\s+/, "").trim())
+    .filter(Boolean);
+}
+
+/** A text section: what each item says, with blanks for everything priced. */
+function contentSection(section: DocSection, index: number, lang: DocLang, t: DocLabels): SectionView {
+  const lines = section.lines.map(
+    (line, i): LineView => ({
+      marker: String(i + 1),
+      label: pickText(line.periodText, line.translations, "periodText", lang),
+      description: pickText(line.description, line.translations, "description", lang),
+      details: pickText(line.details, line.translations, "details", lang),
+      period: "",
+      quantity: "",
+      unit: "",
+      unitPrice: "",
+      discount: "",
+      hasDiscount: false,
+      taxRate: "",
+      isTaxed: false,
+      tax: "",
+      amount: "",
+      netAmount: "",
+      total: "",
+      isIncluded: false,
+      isRecurring: false,
+      cycle: "",
+      isPerBranch: false,
+      branchNote: "",
+    }),
+  );
+  return {
+    index,
+    kind: "CONTENT",
+    isStandard: false,
+    isRecurring: false,
+    isOptional: false,
+    isContent: true,
+    listStyle: section.listStyle ?? "NUMBERED",
+    hasDetails: lines.some((l) => l.details),
+    twoColumns:
+      lines.length >= 6 &&
+      ["NUMBERED", "BULLETS", "CHECKS", "CROSSES"].includes(section.listStyle ?? "NUMBERED") &&
+      lines.every((l) => !l.details && l.description.length <= 60),
+    title: pickText(section.title, section.translations, "title", lang),
+    description: pickText(section.description, section.translations, "description", lang),
+    note: "",
+    showPeriod: false,
+    showQuantity: false,
+    showDiscount: false,
+    showTax: false,
+    showTaxColumn: false,
+    showGroupsAfter: false,
+    columnCount: 4,
+    showTotalsAfter: false,
+    subtotal: "",
+    lines,
+  };
+}
+
 export function buildSections(
   sections: DocSection[],
   opts: { lang: DocLang; currency: string; taxEnabled: boolean; t: DocLabels; branchCount?: number | null },
 ): SectionView[] {
   const { lang, currency, taxEnabled, t, branchCount } = opts;
   const branchesKnown = Boolean(branchCount && branchCount > 0);
-  const money = (minor: number) => formatDocAmount(minor, currency, lang);
+  const decimals = usesDecimals(sections, currency, taxEnabled, branchCount);
+  const money = (minor: number) => formatDocAmount(minor, currency, lang, decimals);
   const lastStandard = sections.map((s) => s.kind).lastIndexOf("STANDARD");
+  const lastPriced = sections.reduce(
+    (last, s, i) => ((s.kind === "STANDARD" || s.kind === "RECURRING") && s.lines.length ? i : last),
+    -1,
+  );
 
   return sections
     .map((section, index): SectionView => {
+      if (section.kind === "CONTENT") return contentSection(section, index, lang, t);
       const lines = section.lines.map((line, i): LineView => {
         const a = computeLine(line, taxEnabled, branchCount);
         const isRecurring = line.cycle !== "ONE_TIME";
@@ -173,9 +317,13 @@ export function buildSections(
           pickText(line.unit, line.translations, "unit", lang),
           lang,
         );
+        const branchSuffix = perBranchOpen ? ` / ${t.branch}` : "";
         const amount = line.isIncluded
           ? t.included
-          : `${money(a.netMinor)}${perBranchOpen ? ` / ${t.branch}` : ""}${suffix ? ` ${suffix}` : ""}`;
+          : `${money(a.netMinor)}${branchSuffix}${suffix ? ` ${suffix}` : ""}`;
+        const netAmount = line.isIncluded
+          ? t.included
+          : `${money(a.netMinor)}${branchSuffix}${line.cycle === "ON_DEMAND" && suffix ? ` ${suffix}` : ""}`;
         const perBranchUnit = computeLine(line, taxEnabled, 1).netMinor;
         return {
           marker: section.kind === "OPTIONAL" ? optionMarker(i, lang) : String(i + 1),
@@ -191,6 +339,8 @@ export function buildSections(
           isTaxed: lineIsTaxed(line, taxEnabled),
           tax: money(a.taxMinor),
           amount,
+          netAmount,
+          label: "",
           total: line.isIncluded ? t.included : money(a.totalMinor),
           isIncluded: line.isIncluded,
           isRecurring,
@@ -206,6 +356,9 @@ export function buildSections(
       const showQuantity = section.lines.some((l) => l.quantity !== 1);
       const showDiscount = lines.some((l) => l.hasDiscount);
       const showTax = lines.some((l) => l.isTaxed);
+      // One rate for everything is stated once, in the totals.
+      const rates = new Set(lines.filter((l) => !l.isIncluded).map((l) => l.taxRate));
+      const hasTotal = section.kind !== "OPTIONAL" && section.lines.some((l) => l.cycle !== "ON_DEMAND");
       const defaultTitle =
         section.kind === "RECURRING"
           ? t.recurringCharges
@@ -224,6 +377,10 @@ export function buildSections(
         isStandard: section.kind === "STANDARD",
         isRecurring: section.kind === "RECURRING",
         isOptional: section.kind === "OPTIONAL",
+        isContent: false,
+        listStyle: "",
+        hasDetails: lines.some((l) => l.details),
+        twoColumns: false,
         title: section.title === null || section.title === undefined ? defaultTitle : title,
         description: pickText(section.description, section.translations, "description", lang),
         note:
@@ -232,20 +389,28 @@ export function buildSections(
               ? t.optionsOne
               : t.optionsAny
             : "",
-        showPeriod: true,
+        // A plain one-off price needs no "One-time payment" beside it.
+        showPeriod: section.lines.some(
+          (l) =>
+            l.cycle !== "ONE_TIME" ||
+            Boolean(pickText(l.periodText, l.translations, "periodText", lang)) ||
+            Boolean(l.startDate && l.endDate),
+        ),
         showQuantity,
         showDiscount,
         showTax,
+        showTaxColumn: showTax && (rates.size > 1 || !hasTotal),
+        showGroupsAfter: index === lastPriced,
         columnCount: 3 + 1 + (showQuantity ? 2 : 0) + (showDiscount ? 1 : 0) + (showTax ? 1 : 0),
         showTotalsAfter: index === lastStandard,
         subtotal: money(subtotal),
         lines,
       };
     })
-    .filter((s) => s.lines.length > 0);
+    .filter((s) => s.lines.length > 0 || (s.isContent && Boolean(s.description || s.title)));
 }
 
-function totalsView(
+export function totalsView(
   sections: DocSection[],
   opts: {
     lang: DocLang;
@@ -254,6 +419,7 @@ function totalsView(
     t: DocLabels;
     paidMinor?: number;
     branchCount?: number | null;
+    isInvoice?: boolean;
   },
 ): TotalsView {
   const { lang, currency, taxEnabled, t, branchCount } = opts;
@@ -262,7 +428,8 @@ function totalsView(
   // per-branch part: priced for 1 and for 2 branches, the difference is
   // what one branch adds.
   const two = totals.branchesOpen ? computeTotals(sections, taxEnabled, 2) : null;
-  const plain = (minor: number) => formatDocAmount(minor, currency, lang);
+  const decimals = usesDecimals(sections, currency, taxEnabled, branchCount);
+  const plain = (minor: number) => formatDocAmount(minor, currency, lang, decimals);
   const split = (one: number, twice: number | undefined) => {
     if (twice === undefined) return plain(one);
     const perBranch = twice - one;
@@ -273,7 +440,62 @@ function totalsView(
   };
   const money = plain;
   const paid = opts.paidMinor ?? 0;
+
+  // What makes up a total: only worth listing when something is added or taken off.
+  const breakdown = (
+    part: { grossMinor: number; discountMinor: number; taxes: TaxBucket[] },
+    show: (minor: number, pick: (t: DocTotals) => number) => string,
+  ) => {
+    if (!part.discountMinor && !part.taxes.length) return [];
+    return [
+      { label: t.subtotal, amount: show(part.grossMinor, (x) => x.grossMinor) },
+      ...(part.discountMinor
+        ? [{ label: t.discount, amount: `−${show(part.discountMinor, (x) => x.discountMinor)}` }]
+        : []),
+      ...part.taxes.map((b) => {
+        const bucketOf = (x: DocTotals) => x.taxes.find((y) => y.ratePct === b.ratePct);
+        return {
+          label: taxRowLabel(
+            t.taxShort,
+            b.ratePct,
+            part.taxes.length > 1 ? show(b.baseMinor, (x) => bucketOf(x)?.baseMinor ?? 0) : null,
+            lang,
+          ),
+          amount: show(b.taxMinor, (x) => bucketOf(x)?.taxMinor ?? 0),
+        };
+      }),
+    ];
+  };
+  const groups: TotalsGroupView[] = [];
+  const hasOneTimeLines = sections.some(
+    (s) => s.kind === "STANDARD" || (s.kind === "RECURRING" && s.lines.some((l) => l.cycle === "ONE_TIME")),
+  );
+  // Next to a monthly fee, a table of "Included" lines has no total of its own.
+  if (totals.grossMinor > 0 || (hasOneTimeLines && !totals.recurring.length)) {
+    const show = (minor: number, pick: (x: DocTotals) => number) => split(minor, two ? pick(two) : undefined);
+    groups.push({
+      title: t.oneTime,
+      isRecurring: false,
+      rows: breakdown(totals, show),
+      totalLabel: opts.isInvoice && !paid ? t.totalDue : t.total,
+      total: show(totals.totalMinor, (x) => x.totalMinor),
+    });
+  }
+  for (const r of totals.recurring) {
+    const show = (minor: number) => `${plain(minor)}${r.perBranch ? ` / ${t.branch}` : ""}`;
+    groups.push({
+      title: cycleLabel(r.cycle, r.intervalCount, lang),
+      isRecurring: true,
+      rows: breakdown(r, show),
+      totalLabel: cycleTotalLabel(r.cycle, r.intervalCount, lang),
+      total: show(r.totalMinor),
+    });
+  }
+
   return {
+    groups,
+    hasGroups: groups.length > 0,
+    severalGroups: groups.length > 1,
     hasLines: sections.some((s) => s.kind === "STANDARD" && s.lines.length > 0),
     hasDiscount: totals.discountMinor > 0,
     hasTax: totals.taxes.length > 0,
@@ -320,6 +542,8 @@ function salesContext(
   const isQuote = input.kind === "QUOTATION";
   const common = { lang, currency, taxEnabled: input.taxEnabled, t, branchCount: input.branchCount };
   const branches = input.branchCount && input.branchCount > 0 ? input.branchCount : null;
+  const options = resolveOptions(input.kind, input.options);
+  const termsItems = textItems(text("terms"));
 
   return {
     lang: lang.toLowerCase(),
@@ -327,7 +551,7 @@ function salesContext(
     isRtl: isRtl(lang),
     locale: intlLocale(lang),
     t,
-    brand: { color: business.accentColor },
+    brand: { color: business.accentColor, onColor: readableOn(business.accentColor) },
     business: businessView(business),
     client: clientView(input.client),
     doc: {
@@ -351,10 +575,16 @@ function salesContext(
       quotationNumber: input.quotationNumber ?? "",
       branchCount: branches ?? "",
       branches: branches ? branchCountText(branches, lang) : "",
+      showSignature: options.signature,
+      showBankDetails: options.bankDetails && Boolean(business.bankDetails?.trim()),
     },
     sections: buildSections(input.sections, common),
     hasSections: input.sections.some((s) => s.lines.length > 0),
-    totals: totalsView(input.sections, { ...common, paidMinor: input.paidMinor }),
+    notesItems: textItems(text("notes")),
+    termsItems,
+    severalTerms: termsItems.length > 1,
+    longTerms: termsItems.length > 5,
+    totals: totalsView(input.sections, { ...common, paidMinor: input.paidMinor, isInvoice: !isQuote }),
   };
 }
 
@@ -390,7 +620,7 @@ function contractContext(
     isRtl: isRtl(lang),
     locale: intlLocale(lang),
     t,
-    brand: { color: business.accentColor },
+    brand: { color: business.accentColor, onColor: readableOn(business.accentColor) },
     business: businessView(business),
     client: clientView(input.client),
     doc: {
@@ -414,6 +644,10 @@ function contractContext(
     },
     sections: buildSections(sections, common),
     hasSections: sections.some((s) => s.lines.length > 0),
+    notesItems: [],
+    termsItems: [],
+    severalTerms: false,
+    longTerms: false,
     totals: totalsView(sections, common),
     bodyHtml: body ? (marked.parse(body, { async: false, gfm: true, breaks: true }) as string) : "",
   };

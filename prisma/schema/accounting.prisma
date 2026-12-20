@@ -144,6 +144,8 @@ model Invoice {
   footerNote      String?           @map("footer_note")
   internalNotes   String?           @map("internal_notes")
   translations    Json              @default("{}")
+  /// What is printed besides the content: { "signature": false, "bankDetails": true }.
+  options         Json              @default("{}")
   templateId      String?           @map("template_id") @db.Uuid
   template        DocumentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
   /// Branches billed; per-branch lines are multiplied by it.
@@ -175,6 +177,7 @@ model InvoiceSection {
   title        String?
   description  String?
   optionRule   OptionRule     @default(ANY) @map("option_rule")
+  listStyle    String?        @map("list_style")
   translations Json           @default("{}")
 
   lines InvoiceLine[]

@@ -368,6 +368,9 @@ const SPECS: Record<string, Spec> = {
   "accounting.deleteRecurringExpense": { entity: "expense" },
   "accounting.generateRecurringExpenses": { entity: "expense", before: async () => null },
   "quotation.delete": { entity: "quotation", before: named((db, id) => db.quotation.findUnique({ where: { id } })) },
+  "document.savePreset": { entity: "document", after: ({ data }) => ({ entityId: data?.id, summary: labelOf(data), href: "/accounting" }) },
+  "document.setDefaultPreset": { entity: "document", after: ({ data }) => ({ entityId: data?.id, summary: labelOf(data), href: "/accounting" }) },
+  "document.deletePreset": { entity: "document", before: named((db, id) => db.documentPreset.findUnique({ where: { id } })) },
   "document.deleteTemplate": { entity: "document", before: named((db, id) => db.documentTemplate.findUnique({ where: { id } })) },
 
   // ── workspace ──

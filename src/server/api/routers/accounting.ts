@@ -37,7 +37,7 @@ import {
   planNextDate,
   rateOn,
 } from "~/server/services/accounting/recurring";
-import { sectionInclude, toDocSections } from "~/server/services/documents/load";
+import { docOptions, sectionInclude, toDocSections } from "~/server/services/documents/load";
 import {
   documentTotals,
   nextInvoiceNumber,
@@ -263,6 +263,7 @@ export const accountingRouter = createTRPCRouter({
       footerNote: invoice.footerNote,
       internalNotes: invoice.internalNotes,
       translations: invoice.translations,
+      options: docOptions(invoice.options),
       subtotalMinor: asNumber(invoice.subtotalMinor),
       taxMinor: asNumber(invoice.taxMinor),
       totalMinor: asNumber(invoice.totalMinor),
@@ -342,6 +343,7 @@ export const accountingRouter = createTRPCRouter({
           footerNote: source.footerNote,
           internalNotes: source.internalNotes,
           translations: source.translations ?? {},
+          options: source.options ?? {},
           templateId: source.templateId,
           branchCount: source.branchCount,
           splitTemplateId: source.splitTemplateId,
@@ -779,6 +781,7 @@ function invoiceHeader(input: InvoiceDocInput) {
     footerNote: input.footerNote ?? null,
     internalNotes: input.internalNotes ?? null,
     translations: (input.translations ?? {}) as Prisma.InputJsonValue,
+    options: (input.options ?? {}) as Prisma.InputJsonValue,
     branchCount: input.branchCount ?? null,
     splitTemplateId: input.splitTemplateId ?? null,
     ...documentTotals(input.sections, input.taxEnabled, input.branchCount ?? null),

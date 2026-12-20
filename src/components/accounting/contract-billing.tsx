@@ -84,9 +84,9 @@ export function ContractBillingPanel({ contractId }: { contractId: string }) {
   const perBranchItems = data.items.filter((i) => i.isActive && i.perBranch).length;
 
   return (
-    <section className="glass-card space-y-5 p-4" aria-labelledby="billingHeading">
+    <section className="glass-card @container space-y-5 p-4" aria-labelledby="billingHeading">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0 flex-1 basis-64">
           <h2 id="billingHeading" className="text-lg font-semibold text-ink">
             Billing
           </h2>
@@ -120,7 +120,7 @@ export function ContractBillingPanel({ contractId }: { contractId: string }) {
         </p>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 @md:grid-cols-2 @3xl:grid-cols-4">
         <div className="rounded-md border border-line-glass-subtle p-3">
           <div className="text-sm text-ink-subtle">Branches now</div>
           <div className="mt-1 flex items-center gap-2 text-2xl font-semibold tabular-nums text-ink">

@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, Copy, HandCoins, MoreHorizontal, Save, Send, Trash2 } from "lucide-react";
+import { Ban, BookmarkPlus, Copy, HandCoins, MoreHorizontal, Save, Send, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -9,14 +9,9 @@ import { BranchChargeHint } from "~/components/accounting/branch-charge-hint";
 import { SplitEditor, splitIsValid } from "~/components/accounting/split-editor";
 import { DocWorkspace } from "~/components/documents/doc-workspace";
 import { INVOICE_BADGE } from "~/components/documents/status";
-import {
-  editorText,
-  editorToDocInput,
-  editorToSections,
-  parseBranchCount,
-  SalesDocEditor,
-  type SalesEditorState,
-} from "~/components/documents/sales-doc-editor";
+import { editorPayload, editorToDocInput, saveProblem } from "~/components/documents/editor/model";
+import { SalesDocEditor } from "~/components/documents/sales-doc-editor";
+import { SaveTemplateDialog } from "~/components/documents/save-template-dialog";
 import { useClientProfile, usePreview, useSalesDocState } from "~/components/documents/use-sales-doc";
 import { Field } from "~/components/shared/field";
 import { MoneyText } from "~/components/shared/money";
@@ -50,7 +45,7 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
   const utils = api.useUtils();
   const isNew = id === null;
   const { data: saved, isLoading } = api.accounting.invoiceById.useQuery(id ?? "", { enabled: !isNew });
-  const { state, setState, dirty, markSaved } = useSalesDocState("INVOICE", saved, isNew, companyId);
+  const { state, setState, dirty, markSaved, startedFrom } = useSalesDocState("INVOICE", saved, isNew, companyId);
   const [previewLang, setPreviewLang] = useState<DocLang | null>(null);
   const lang = previewLang ?? state?.language ?? "EN";
   const client = useClientProfile(state?.companyId ?? "", state?.contactId ?? null);
@@ -59,14 +54,14 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
     () =>
       state
         ? editorToDocInput("INVOICE", state, {
-            number: saved?.invoiceNumber ?? "—",
+            number: saved?.invoiceNumber ?? (isNew ? "New" : "—"),
             status: saved?.status,
             client,
             paidMinor: saved?.paidMinor,
             quotationNumber: saved?.quotation?.number ?? null,
           })
         : null,
-    [state, saved?.invoiceNumber, saved?.status, saved?.paidMinor, saved?.quotation?.number, client],
+    [state, saved?.invoiceNumber, saved?.status, saved?.paidMinor, saved?.quotation?.number, client, isNew],
   );
   const preview = usePreview("INVOICE", state?.templateId ?? null, input, lang);
 
@@ -93,6 +88,7 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
   const duplicate = api.accounting.duplicateInvoice.useMutation({ onError: fail });
   const remove = api.accounting.deleteDraftInvoice.useMutation({ onError: fail });
   const [payOpen, setPayOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
 
   if ((!isNew && isLoading) || !state) return <Skeleton className="h-[70dvh]" />;
   if (!isNew && !saved) return <p className="text-ink-secondary">Invoice not found.</p>;
@@ -101,28 +97,19 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
   const editable = isNew || status === "DRAFT";
   const balance = saved ? saved.totalMinor - saved.paidMinor : 0;
 
-  async function save(next: SalesEditorState = state!) {
-    if (!next.companyId) return false;
-    const sections = editorToSections(next.sections);
-    if (!sections.length) {
-      toast.error("Add at least one line with a description.");
-      return false;
+  /** Saves and returns the document; null when something stopped it. */
+  async function save(): Promise<{ id: string; number: string } | null> {
+    const next = state!;
+    const problem = saveProblem(next);
+    if (problem) {
+      toast.error(problem);
+      return null;
     }
     const payload = {
-      companyId: next.companyId,
-      contactId: next.contactId,
-      projectId: next.projectId,
+      ...editorPayload(next),
       contractId: next.contractId,
-      issueDate: new Date(`${next.issueDate}T00:00:00Z`),
       dueDate: next.dueDate ? new Date(`${next.dueDate}T00:00:00Z`) : null,
-      currencyCode: next.currencyCode,
-      language: next.language,
-      taxEnabled: next.taxEnabled,
-      branchCount: parseBranchCount(next.branchCount),
       splitTemplateId: next.splitTemplateId,
-      templateId: next.templateId,
-      ...editorText(next),
-      sections,
     };
     try {
       if (isNew) {
@@ -131,16 +118,16 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
         toast.success(`Invoice ${created.invoiceNumber} created as draft`);
         await onDone();
         router.replace(`/accounting/invoices/${created.id}`);
-      } else {
-        await update.mutateAsync({ id: id!, data: payload });
-        markSaved(next);
-        toast.success("Invoice saved");
-        await onDone();
+        return { id: created.id, number: created.invoiceNumber };
       }
-      return true;
+      await update.mutateAsync({ id: id!, data: payload });
+      markSaved(next);
+      toast.success("Invoice saved");
+      await onDone();
+      return { id: id!, number: saved!.invoiceNumber };
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save");
-      return false;
+      return null;
     }
   }
 
@@ -148,12 +135,12 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
     <>
       {editable ? (
         <Button
-          onClick={() => (state.companyId ? void save() : toast.error("Pick the client company first."))}
+          onClick={() => void save()}
           loading={create.isPending || update.isPending}
           disabled={!isNew && !dirty}
         >
           <Save aria-hidden />
-          {isNew ? "Create draft" : dirty ? "Save" : "Saved"}
+          {isNew ? "Create invoice" : dirty ? "Save" : "Saved"}
         </Button>
       ) : null}
       {!isNew && status === "DRAFT" ? (
@@ -176,38 +163,44 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
           Record payment
         </Button>
       ) : null}
-      {!isNew ? (
-        <DropdownMenu>
+      <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" aria-label="More actions">
               <MoreHorizontal aria-hidden />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onSelect={async () => {
-                const copy = await duplicate.mutateAsync(id!);
-                toast.success(`Created draft ${copy.invoiceNumber}`);
-                await onDone();
-                router.push(`/accounting/invoices/${copy.id}`);
-              }}
-            >
-              <Copy aria-hidden />
-              Duplicate as new draft
+            <DropdownMenuItem onSelect={() => setTemplateOpen(true)}>
+              <BookmarkPlus aria-hidden className="size-4" />
+              Save as template
             </DropdownMenuItem>
-            {status !== "DRAFT" && status !== "VOID" && saved!.paidMinor === 0 ? (
+            {!isNew ? (
+              <DropdownMenuItem
+                onSelect={async () => {
+                  const copy = await duplicate.mutateAsync(id!);
+                  toast.success(`Created draft ${copy.invoiceNumber}`);
+                  await onDone();
+                  router.push(`/accounting/invoices/${copy.id}`);
+                }}
+              >
+                <Copy aria-hidden className="size-4" />
+                Duplicate as new draft
+              </DropdownMenuItem>
+            ) : null}
+            {!isNew && status !== "DRAFT" && status !== "VOID" && saved!.paidMinor === 0 ? (
               <DropdownMenuItem
                 onSelect={() => {
                   if (!confirm(`Void ${saved!.invoiceNumber}? A reversing journal entry is posted.`)) return;
                   voidInvoice.mutate(id!);
                 }}
               >
-                <Ban aria-hidden />
+                <Ban aria-hidden className="size-4" />
                 Void invoice
               </DropdownMenuItem>
             ) : null}
-            {status === "DRAFT" ? (
+            {!isNew && status === "DRAFT" ? (
               <DropdownMenuItem
+                danger
                 onSelect={async () => {
                   if (!confirm(`Delete draft ${saved!.invoiceNumber}?`)) return;
                   await remove.mutateAsync(id!);
@@ -216,13 +209,12 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
                   router.push("/accounting?tab=invoices");
                 }}
               >
-                <Trash2 aria-hidden />
+                <Trash2 aria-hidden className="size-4" />
                 Delete draft
               </DropdownMenuItem>
             ) : null}
           </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+      </DropdownMenu>
     </>
   );
 
@@ -231,11 +223,11 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
       <DocWorkspace
         backHref="/accounting?tab=invoices"
         backLabel="Invoices"
-        title={isNew ? "New invoice" : `Invoice ${saved!.invoiceNumber}`}
+        title={isNew ? "New invoice" : saved!.invoiceNumber}
         badges={
           <>
             <Badge variant={INVOICE_BADGE[status] ?? "neutral"}>{status.toLowerCase()}</Badge>
-            {dirty ? <Badge variant="warning">unsaved</Badge> : null}
+            {dirty && !isNew ? <Badge variant="warning">unsaved</Badge> : null}
           </>
         }
         actions={actions}
@@ -243,10 +235,11 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
         previewError={preview.error}
         previewLang={lang}
         onPreviewLang={setPreviewLang}
-        saved={!isNew ? { kind: "invoice", id: id!, number: saved!.invoiceNumber, dirty } : null}
+        saved={{ kind: "invoice", id, number: saved?.invoiceNumber ?? "", dirty, prepare: editable ? save : undefined }}
+        onSave={editable ? () => void save() : undefined}
       >
         {saved && (saved.quotation || saved.contract || saved.payments.length || status !== "DRAFT") ? (
-          <div className="glass-card mb-4 space-y-2 px-4 py-3 text-md">
+          <div className="glass-card mb-3 space-y-2 px-4 py-3 text-md">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
               {saved.quotation ? (
                 <Link href={`/accounting/quotations/${saved.quotation.id}`} className="text-ink-link hover:underline">
@@ -282,14 +275,23 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
           </div>
         ) : null}
         {!editable ? (
-          <p className="mb-3 text-sm text-ink-subtle">
-            Issued invoices are in the ledger and read-only. Void it and duplicate it to issue a corrected one.
+          <p className="mb-3 text-md text-ink-secondary">
+            An issued invoice is in the ledger and can&apos;t be edited. To correct it, void it and duplicate it.
           </p>
         ) : null}
         {editable && state.companyId ? <BranchChargeHint state={state} onChange={setState} /> : null}
-        <SalesDocEditor kind="INVOICE" state={state} onChange={setState} readOnly={!editable} />
+        <SalesDocEditor
+          kind="INVOICE"
+          state={state}
+          onChange={setState}
+          lang={lang}
+          onLang={setPreviewLang}
+          readOnly={!editable}
+          start={isNew ? { from: startedFrom } : null}
+        />
       </DocWorkspace>
 
+      {templateOpen ? <SaveTemplateDialog kind="INVOICE" state={state} onClose={() => setTemplateOpen(false)} /> : null}
       {saved ? (
         <PaymentDialog
           open={payOpen}

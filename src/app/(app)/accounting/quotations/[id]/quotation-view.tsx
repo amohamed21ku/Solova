@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BookmarkPlus,
   Check,
   Copy,
   FileSignature,
@@ -17,14 +18,9 @@ import { useMemo, useState } from "react";
 
 import { DocWorkspace } from "~/components/documents/doc-workspace";
 import { QUOTATION_BADGE } from "~/components/documents/status";
-import {
-  editorText,
-  editorToDocInput,
-  editorToSections,
-  parseBranchCount,
-  SalesDocEditor,
-  type SalesEditorState,
-} from "~/components/documents/sales-doc-editor";
+import { editorPayload, editorToDocInput, parseBranchCount, saveProblem } from "~/components/documents/editor/model";
+import { SalesDocEditor } from "~/components/documents/sales-doc-editor";
+import { SaveTemplateDialog } from "~/components/documents/save-template-dialog";
 import { useClientProfile, usePreview, useSalesDocState } from "~/components/documents/use-sales-doc";
 import { Field } from "~/components/shared/field";
 import { Badge } from "~/components/ui/badge";
@@ -42,7 +38,8 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { toast } from "~/components/ui/toast";
-import { computeLine } from "~/lib/documents/calc";
+import { computeLine, isRecurringCycle } from "~/lib/documents/calc";
+import { cycleLabel } from "~/lib/documents/i18n";
 import { type DocLang } from "~/lib/documents/types";
 import { minorUnitFactor } from "~/lib/money";
 import { api, type RouterOutputs } from "~/trpc/react";
@@ -52,7 +49,7 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
   const utils = api.useUtils();
   const isNew = id === null;
   const { data: saved, isLoading } = api.quotation.byId.useQuery(id ?? "", { enabled: !isNew });
-  const { state, setState, dirty, markSaved } = useSalesDocState("QUOTATION", saved, isNew, companyId);
+  const { state, setState, dirty, markSaved, startedFrom } = useSalesDocState("QUOTATION", saved, isNew, companyId);
   const [previewLang, setPreviewLang] = useState<DocLang | null>(null);
   const lang = previewLang ?? state?.language ?? "EN";
   const client = useClientProfile(state?.companyId ?? "", state?.contactId ?? null);
@@ -61,12 +58,12 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
     () =>
       state
         ? editorToDocInput("QUOTATION", state, {
-            number: saved?.number ?? "—",
+            number: saved?.number ?? (isNew ? "New" : "—"),
             status: saved?.status,
             client,
           })
         : null,
-    [state, saved?.number, saved?.status, client],
+    [state, saved?.number, saved?.status, client, isNew],
   );
   const preview = usePreview("QUOTATION", state?.templateId ?? null, input, lang);
 
@@ -82,6 +79,7 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
 
   const [acceptOpen, setAcceptOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
 
   if ((!isNew && isLoading) || !state) return <Skeleton className="h-[70dvh]" />;
   if (!isNew && !saved) return <p className="text-ink-secondary">Quotation not found.</p>;
@@ -89,23 +87,17 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
   const status = saved?.status ?? "DRAFT";
   const editable = isNew || ["DRAFT", "SENT", "EXPIRED"].includes(status);
 
-  async function save(next: SalesEditorState = state!) {
-    if (!next.companyId) return toast.error("Pick the client company first.");
-    const sections = editorToSections(next.sections);
-    if (!sections.length) return toast.error("Add at least one line with a description.");
+  /** Saves and returns the document; null when something stopped it. */
+  async function save(): Promise<{ id: string; number: string } | null> {
+    const next = state!;
+    const problem = saveProblem(next);
+    if (problem) {
+      toast.error(problem);
+      return null;
+    }
     const payload = {
-      companyId: next.companyId,
-      contactId: next.contactId,
-      projectId: next.projectId,
-      issueDate: new Date(`${next.issueDate}T00:00:00Z`),
+      ...editorPayload(next),
       validUntil: next.validUntil ? new Date(`${next.validUntil}T00:00:00Z`) : null,
-      currencyCode: next.currencyCode,
-      language: next.language,
-      taxEnabled: next.taxEnabled,
-      branchCount: parseBranchCount(next.branchCount),
-      templateId: next.templateId,
-      ...editorText(next),
-      sections,
     };
     try {
       if (isNew) {
@@ -114,16 +106,26 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
         toast.success(`Quotation ${created.number} created`);
         await onDone();
         router.replace(`/accounting/quotations/${created.id}`);
-      } else {
-        await update.mutateAsync({ id: id!, data: payload });
-        markSaved(next);
-        toast.success("Quotation saved");
-        await onDone();
+        return created;
       }
+      await update.mutateAsync({ id: id!, data: payload });
+      markSaved(next);
+      toast.success("Quotation saved");
+      await onDone();
+      return { id: id!, number: saved!.number };
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save");
+      return null;
     }
   }
+  /** For actions on the saved document: pending changes are saved first. */
+  const afterSave = async (action: () => void) => {
+    if (dirty && !(await save())) return;
+    action();
+  };
+
+  const open = !isNew && status !== "ACCEPTED" && status !== "REJECTED";
+  const sendable = !isNew && (status === "DRAFT" || status === "EXPIRED");
 
   const actions = (
     <>
@@ -133,32 +135,48 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
           {isNew ? "Create quotation" : dirty ? "Save" : "Saved"}
         </Button>
       ) : null}
-      {!isNew && (status === "DRAFT" || status === "EXPIRED") ? (
-        <Button variant="secondary" onClick={() => markSent.mutate(id!)} loading={markSent.isPending} disabled={dirty}>
+      {sendable ? (
+        <Button variant="secondary" onClick={() => void afterSave(() => markSent.mutate(id!))} loading={markSent.isPending}>
           <Send aria-hidden />
           Mark as sent
         </Button>
       ) : null}
-      {!isNew && status !== "ACCEPTED" && status !== "REJECTED" ? (
-        <>
-          <Button variant="secondary" onClick={() => setAcceptOpen(true)} disabled={dirty}>
-            <Check aria-hidden />
-            Accept
-          </Button>
-          <Button variant="ghost" onClick={() => setRejectOpen(true)} disabled={dirty}>
-            <X aria-hidden />
-            Reject
-          </Button>
-        </>
+      {open && !sendable ? (
+        <Button variant="secondary" onClick={() => void afterSave(() => setAcceptOpen(true))}>
+          <Check aria-hidden />
+          Accept
+        </Button>
       ) : null}
-      {!isNew ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="More actions">
-              <MoreHorizontal aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="More actions">
+            <MoreHorizontal aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {open && sendable ? (
+            <DropdownMenuItem onSelect={() => void afterSave(() => setAcceptOpen(true))}>
+              <Check aria-hidden className="size-4" />
+              Accept
+            </DropdownMenuItem>
+          ) : null}
+          {open ? (
+            <DropdownMenuItem onSelect={() => void afterSave(() => setRejectOpen(true))}>
+              <X aria-hidden className="size-4" />
+              Reject
+            </DropdownMenuItem>
+          ) : null}
+          {status === "ACCEPTED" || status === "REJECTED" ? (
+            <DropdownMenuItem onSelect={() => reopen.mutate(id!)}>
+              <RotateCcw aria-hidden className="size-4" />
+              Reopen as draft
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem onSelect={() => setTemplateOpen(true)}>
+            <BookmarkPlus aria-hidden className="size-4" />
+            Save as template
+          </DropdownMenuItem>
+          {!isNew ? (
             <DropdownMenuItem
               onSelect={async () => {
                 const copy = await duplicate.mutateAsync(id!);
@@ -167,32 +185,27 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
                 router.push(`/accounting/quotations/${copy.id}`);
               }}
             >
-              <Copy aria-hidden />
-              Duplicate as new quotation
+              <Copy aria-hidden className="size-4" />
+              Duplicate
             </DropdownMenuItem>
-            {status === "ACCEPTED" || status === "REJECTED" ? (
-              <DropdownMenuItem onSelect={() => reopen.mutate(id!)}>
-                <RotateCcw aria-hidden />
-                Reopen as draft
-              </DropdownMenuItem>
-            ) : null}
-            {!saved?.invoices.length ? (
-              <DropdownMenuItem
-                onSelect={async () => {
-                  if (!confirm(`Delete quotation ${saved?.number}? This cannot be undone.`)) return;
-                  await remove.mutateAsync(id!);
-                  toast.success("Quotation deleted");
-                  await onDone();
-                  router.push("/accounting?tab=quotations");
-                }}
-              >
-                <Trash2 aria-hidden />
-                Delete
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+          ) : null}
+          {!isNew && !saved?.invoices.length ? (
+            <DropdownMenuItem
+              danger
+              onSelect={async () => {
+                if (!confirm(`Delete quotation ${saved?.number}? This cannot be undone.`)) return;
+                await remove.mutateAsync(id!);
+                toast.success("Quotation deleted");
+                await onDone();
+                router.push("/accounting?tab=quotations");
+              }}
+            >
+              <Trash2 aria-hidden className="size-4" />
+              Delete
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   );
 
@@ -201,11 +214,11 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
       <DocWorkspace
         backHref="/accounting?tab=quotations"
         backLabel="Quotations"
-        title={isNew ? "New quotation" : `Quotation ${saved!.number}`}
+        title={isNew ? "New quotation" : saved!.number}
         badges={
           <>
             <Badge variant={QUOTATION_BADGE[status] ?? "neutral"}>{status.toLowerCase()}</Badge>
-            {dirty ? <Badge variant="warning">unsaved</Badge> : null}
+            {dirty && !isNew ? <Badge variant="warning">unsaved</Badge> : null}
           </>
         }
         actions={actions}
@@ -213,10 +226,11 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
         previewError={preview.error}
         previewLang={lang}
         onPreviewLang={setPreviewLang}
-        saved={!isNew ? { kind: "quotation", id: id!, number: saved!.number, dirty } : null}
+        saved={{ kind: "quotation", id, number: saved?.number ?? "", dirty, prepare: editable ? save : undefined }}
+        onSave={editable ? () => void save() : undefined}
       >
         {saved && (saved.invoices.length || saved.contracts.length || saved.decisionNote) ? (
-          <div className="glass-card mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 text-md">
+          <div className="glass-card mb-3 flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 text-md">
             {saved.invoices.map((inv) => (
               <Link key={inv.id} href={`/accounting/invoices/${inv.id}`} className="text-ink-link hover:underline">
                 Invoice {inv.invoiceNumber} ({inv.status.toLowerCase()})
@@ -232,25 +246,36 @@ export function QuotationView({ id, companyId }: { id: string | null; companyId:
           </div>
         ) : null}
         {!editable ? (
-          <p className="mb-3 text-sm text-ink-subtle">
-            This quotation was {status.toLowerCase()} — reopen it (if no invoice was created) or duplicate it to make changes.
+          <p className="mb-3 text-md text-ink-secondary">
+            This quotation was {status.toLowerCase()}. To change it, reopen it (if no invoice was created) or duplicate it.
           </p>
         ) : null}
-        <SalesDocEditor kind="QUOTATION" state={state} onChange={setState} readOnly={!editable} />
+        <SalesDocEditor
+          kind="QUOTATION"
+          state={state}
+          onChange={setState}
+          lang={lang}
+          onLang={setPreviewLang}
+          readOnly={!editable}
+          start={isNew ? { from: startedFrom } : null}
+        />
       </DocWorkspace>
 
+      {templateOpen ? <SaveTemplateDialog kind="QUOTATION" state={state} onClose={() => setTemplateOpen(false)} /> : null}
       {saved ? (
         <>
-          <AcceptDialog
-            open={acceptOpen}
-            onOpenChange={setAcceptOpen}
-            quotation={saved}
-            onAccepted={async (result) => {
-              await Promise.all([onDone(), utils.accounting.invalidate(), utils.contract.invalidate()]);
-              if (result.invoice) router.push(`/accounting/invoices/${result.invoice.id}`);
-              else if (result.contract) router.push(`/accounting/contracts/${result.contract.id}`);
-            }}
-          />
+          {acceptOpen ? (
+            <AcceptDialog
+              open
+              onOpenChange={setAcceptOpen}
+              quotation={saved}
+              onAccepted={async (result) => {
+                await Promise.all([onDone(), utils.accounting.invalidate(), utils.contract.invalidate()]);
+                if (result.invoice) router.push(`/accounting/invoices/${result.invoice.id}`);
+                else if (result.contract) router.push(`/accounting/contracts/${result.contract.id}`);
+              }}
+            />
+          ) : null}
           <RejectDialog open={rejectOpen} onOpenChange={setRejectOpen} id={saved.id} onDone={onDone} />
         </>
       ) : null}
@@ -280,7 +305,8 @@ function AcceptDialog({
     () =>
       new Set(
         quotation.sections.flatMap((s, i) =>
-          s.kind === "STANDARD" ? s.lines.map((_, j) => `${i}.${j}`) : [],
+          // Everything offered, except extras the client has to ask for.
+          s.kind === "STANDARD" || s.kind === "RECURRING" ? s.lines.map((_, j) => `${i}.${j}`) : [],
         ),
       ),
     [quotation.sections],
@@ -295,9 +321,8 @@ function AcceptDialog({
   const [activateContract, setActivateContract] = useState(true);
   const branchCount = parseBranchCount(branches);
   const hasPerBranch = quotation.sections.some((s) => s.lines.some((l) => l.perBranch));
-  const isRecurring = (cycle: string) => !["ONE_TIME", "ON_DEMAND", "DAILY"].includes(cycle);
   const recurringChosen = quotation.sections.some((s, i) =>
-    s.lines.some((l, j) => chosen.has(`${i}.${j}`) && isRecurring(l.cycle)),
+    s.lines.some((l, j) => chosen.has(`${i}.${j}`) && isRecurringCycle(l.cycle)),
   );
   const scheduling = createContract && scheduleRecurring && recurringChosen;
 
@@ -318,7 +343,7 @@ function AcceptDialog({
   quotation.sections.forEach((s, i) =>
     s.lines.forEach((l, j) => {
       if (!chosen.has(`${i}.${j}`)) return;
-      if (scheduling && isRecurring(l.cycle)) return;
+      if (scheduling && isRecurringCycle(l.cycle)) return;
       total += computeLine(l, quotation.taxEnabled, branchCount).totalMinor;
     }),
   );
@@ -351,10 +376,10 @@ function AcceptDialog({
       <DialogContent
         wide
         title={`Accept ${quotation.number}`}
-        description="Tick what the client took. Recurring and optional lines are billed only if ticked."
+        description="Untick what the client did not take. Optional extras are billed only if you tick them."
       >
         <div className="space-y-4">
-          {quotation.sections.map((s, si) => (
+          {quotation.sections.map((s, si) => s.kind === "CONTENT" ? null : (
             <fieldset key={s.id ?? si}>
               <legend className="mb-1.5 text-sm font-semibold text-ink-secondary">
                 {s.title || (s.kind === "STANDARD" ? "Items" : s.kind === "RECURRING" ? "Recurring charges" : "Optional services")}
@@ -372,6 +397,11 @@ function AcceptDialog({
                         <Checkbox checked={chosen.has(key)} onCheckedChange={(v) => toggle(si, li, v === true)} />
                         <span className="flex-1 text-md text-ink">
                           {l.description}
+                          {l.cycle !== "ONE_TIME" ? (
+                            <span className="ms-2 text-sm text-ink-subtle">
+                              {cycleLabel(l.cycle, l.intervalCount, "EN").toLowerCase()}
+                            </span>
+                          ) : null}
                           {l.perBranch ? (
                             <span className="ms-2 text-sm text-ink-subtle">
                               {branchCount ? `× ${branchCount} branches` : "per branch"}

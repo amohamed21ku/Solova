@@ -1,14 +1,24 @@
+import {
+  MODERN_CONTRACT_CSS,
+  MODERN_CONTRACT_HTML,
+  MODERN_CSS,
+  MODERN_SALES_HTML,
+} from "./modern-templates";
 import { type DocumentKind } from "./types";
 
 /**
- * The built-in document layouts, modelled on the MexCode quotation: logo and
+ * The built-in document layouts. "Modern" (modern-templates.ts) is the default;
+ * the "Classic" ones below were the first, and workspaces that started with
+ * them keep their copies.
+ *
+ * Classic is modelled on the MexCode quotation: logo and
  * contact block, an accent rule, a large heading with the number/date block
  * opposite, the client and subject rows, ruled line tables, a bold total with
  * a double rule, and a light footer. Everything mirrors for Arabic (dir=rtl)
  * because the CSS uses logical properties (start/end) only.
  *
- * These strings are copied into the database as editable templates on first
- * boot; "Reset to built-in" in the designer copies them again.
+ * All of these are copied into the database as editable templates on boot (see
+ * ensureDefaultTemplates); "Reset to built-in" in the designer copies them again.
  */
 
 export const BASE_CSS = `@page { size: A4; margin: 14mm 15mm 12mm; }
@@ -106,6 +116,11 @@ table.lines tfoot .grand td {
   padding: 12px 10px;
   border-bottom: 3px double #111827;
 }
+.cycle-total { margin-block: 10px 0; margin-inline: auto 0; width: 48%; padding: 0 10px; page-break-inside: avoid; }
+.cycle-total div { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; color: #374151; }
+.cycle-total .grand { font-size: 15px; font-weight: 700; color: #111827; padding: 8px 0; }
+ul.content { margin: 8px 0 0; padding-inline-start: 18px; }
+ul.content li { margin-bottom: 5px; }
 .recurring-summary { margin-top: 10px; font-size: 12px; color: #4b5563; }
 
 /* ── closing blocks ── */
@@ -141,6 +156,11 @@ const SECTIONS = `  {{#each sections}}
   {{#if title}}<h2>{{title}}</h2>{{/if}}
   {{#if description}}<p class="section-desc">{{nl2br description}}</p>{{/if}}
   {{#if note}}<p class="section-note">{{note}}</p>{{/if}}
+  {{#if isContent}}
+  <ul class="content">
+    {{#each lines}}<li>{{#if label}}<strong>{{label}}:</strong> {{/if}}{{description}}{{#if details}}<div class="line-details">{{nl2br details}}</div>{{/if}}</li>{{/each}}
+  </ul>
+  {{else}}
   <table class="lines">
     <thead>
       <tr>
@@ -186,6 +206,15 @@ const SECTIONS = `  {{#each sections}}
     </tfoot>
     {{/if}}
   </table>
+  {{#if showGroupsAfter}}
+  {{#each @root.totals.groups}}{{#if isRecurring}}
+  <div class="cycle-total">
+    {{#each rows}}<div><span>{{label}}</span><span>{{amount}}</span></div>{{/each}}
+    <div class="grand"><span>{{totalLabel}}</span><span>{{total}} {{@root.doc.currencyLabel}}</span></div>
+  </div>
+  {{/if}}{{/each}}
+  {{/if}}
+  {{/if}}
   {{/each}}
   {{#if totals.branchNote}}<p class="recurring-summary">{{totals.branchNote}}</p>{{/if}}`;
 
@@ -353,12 +382,23 @@ export interface BuiltinTemplate {
   css: string;
 }
 
+/** Raise this with each new set of built-in layouts; see ensureDefaultTemplates. */
+export const LAYOUT_VERSION = 2;
+
+/** The first entry of a kind is its default. */
 export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
+  { key: "modern-quotation", kind: "QUOTATION", name: "Modern quotation", html: MODERN_SALES_HTML, css: MODERN_CSS },
+  { key: "modern-invoice", kind: "INVOICE", name: "Modern invoice", html: MODERN_SALES_HTML, css: MODERN_CSS },
+  { key: "modern-contract", kind: "CONTRACT", name: "Modern contract", html: MODERN_CONTRACT_HTML, css: MODERN_CONTRACT_CSS },
   { key: "classic-quotation", kind: "QUOTATION", name: "Classic quotation", html: SALES_HTML, css: BASE_CSS },
   { key: "classic-invoice", kind: "INVOICE", name: "Classic invoice", html: SALES_HTML, css: BASE_CSS },
   { key: "classic-contract", kind: "CONTRACT", name: "Classic contract", html: CONTRACT_HTML, css: CONTRACT_CSS },
 ];
 
-export function builtinFor(kind: DocumentKind): BuiltinTemplate {
-  return BUILTIN_TEMPLATES.find((t) => t.kind === kind)!;
+/** The built-in a template was made from, else the default for its kind. */
+export function builtinFor(kind: DocumentKind, key?: string | null): BuiltinTemplate {
+  return (
+    BUILTIN_TEMPLATES.find((t) => t.kind === kind && t.key === key) ??
+    BUILTIN_TEMPLATES.find((t) => t.kind === kind)!
+  );
 }

@@ -1,3 +1,4 @@
+import { type Prisma } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
@@ -5,7 +6,13 @@ import { builtinFor } from "~/lib/documents/builtin-templates";
 import { sampleFor } from "~/lib/documents/samples";
 import { type DocLang } from "~/lib/documents/types";
 import { uuid } from "~/schemas/common";
-import { documentKind, templateInput } from "~/schemas/documents";
+import {
+  docSectionInput,
+  documentKind,
+  documentPresetPayload,
+  presetInput,
+  templateInput,
+} from "~/schemas/documents";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import {
   loadBusiness,
@@ -87,7 +94,7 @@ export const documentRouter = createTRPCRouter({
   resetTemplate: protectedProcedure.input(uuid).mutation(async ({ ctx, input }) => {
     const t = await ctx.db.documentTemplate.findUnique({ where: { id: input } });
     if (!t) throw new TRPCError({ code: "NOT_FOUND" });
-    const builtin = builtinFor(t.kind);
+    const builtin = builtinFor(t.kind, t.builtinKey);
     await ctx.db.documentTemplate.update({
       where: { id: input },
       data: { html: builtin.html, css: builtin.css, builtinKey: builtin.key },
@@ -110,6 +117,68 @@ export const documentRouter = createTRPCRouter({
       return { id: t.id, name: t.name };
     }),
   ),
+
+  // ── saved content: whole documents and single blocks to start from ──
+  presets: protectedProcedure.query(async ({ ctx }) => {
+    const rows = await ctx.db.documentPreset.findMany({ orderBy: { name: "asc" } });
+    // Stored JSON is checked on the way out, so an old or damaged row is
+    // skipped instead of breaking the editor.
+    return {
+      documents: rows.flatMap((p) => {
+        const payload = p.type === "DOCUMENT" ? documentPresetPayload.safeParse(p.payload) : null;
+        return payload?.success
+          ? [{ id: p.id, name: p.name, kind: p.kind, isDefault: p.isDefault, payload: payload.data }]
+          : [];
+      }),
+      sections: rows.flatMap((p) => {
+        const payload = p.type === "SECTION" ? docSectionInput.safeParse(p.payload) : null;
+        return payload?.success ? [{ id: p.id, name: p.name, payload: payload.data }] : [];
+      }),
+    };
+  }),
+
+  savePreset: protectedProcedure.input(presetInput).mutation(({ ctx, input }) =>
+    ctx.db.$transaction(async (tx) => {
+      const kind = input.type === "DOCUMENT" ? input.kind : null;
+      const isDefault = input.type === "DOCUMENT" && input.isDefault;
+      if (isDefault) {
+        await tx.documentPreset.updateMany({ where: { type: "DOCUMENT", kind }, data: { isDefault: false } });
+      }
+      const data = {
+        name: input.name,
+        type: input.type,
+        kind,
+        isDefault,
+        payload: input.payload as unknown as Prisma.InputJsonValue,
+      };
+      const p = input.id
+        ? await tx.documentPreset.update({ where: { id: input.id }, data })
+        : await tx.documentPreset.create({ data });
+      return { id: p.id, name: p.name };
+    }),
+  ),
+
+  /** The template new documents of its kind start from; null = none. */
+  setDefaultPreset: protectedProcedure
+    .input(z.object({ kind: z.enum(["QUOTATION", "INVOICE"]), id: uuid.nullable() }))
+    .mutation(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        await tx.documentPreset.updateMany({
+          where: { type: "DOCUMENT", kind: input.kind },
+          data: { isDefault: false },
+        });
+        if (!input.id) return { id: null, name: null };
+        const p = await tx.documentPreset.update({ where: { id: input.id }, data: { isDefault: true } });
+        return { id: p.id, name: p.name };
+      }),
+    ),
+
+  deletePreset: protectedProcedure.input(uuid).mutation(async ({ ctx, input }) => {
+    const p = await ctx.db.documentPreset.findUnique({ where: { id: input } });
+    if (!p) throw new TRPCError({ code: "NOT_FOUND" });
+    await ctx.db.documentPreset.delete({ where: { id: input } });
+    return { id: p.id, name: p.name };
+  }),
 
   /** Recent documents the designer can preview with. */
   previewSources: protectedProcedure

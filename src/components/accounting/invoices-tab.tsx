@@ -5,12 +5,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { DocRowMenu } from "~/components/documents/doc-row-menu";
 import { INVOICE_BADGE } from "~/components/documents/status";
 import { MoneyText } from "~/components/shared/money";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { EmptyState } from "~/components/ui/empty-state";
 import { Skeleton } from "~/components/ui/skeleton";
+import { toast } from "~/components/ui/toast";
 import { api } from "~/trpc/react";
 
 import { CompanyFilter } from "./quotations-tab";
@@ -20,6 +22,13 @@ export function InvoicesTab() {
   const [companyId, setCompanyId] = useState("ALL");
   const { data: invoices, isLoading } = api.accounting.invoices.useQuery({
     companyId: companyId === "ALL" ? undefined : companyId,
+  });
+  const duplicate = api.accounting.duplicateInvoice.useMutation({
+    onSuccess: (copy) => {
+      toast.success(`Created draft ${copy.invoiceNumber}`);
+      router.push(`/accounting/invoices/${copy.id}`);
+    },
+    onError: (e) => toast.error(e.message),
   });
   const newHref = `/accounting/invoices/new${companyId !== "ALL" ? `?companyId=${companyId}` : ""}`;
 
@@ -64,6 +73,9 @@ export function InvoicesTab() {
                 <th scope="col" className="px-4 py-2.5 text-end font-medium">Total</th>
                 <th scope="col" className="px-4 py-2.5 text-end font-medium">Paid</th>
                 <th scope="col" className="px-4 py-2.5 text-start font-medium">Status</th>
+                <th scope="col" className="w-12 px-2 py-2.5">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -105,6 +117,15 @@ export function InvoicesTab() {
                     <Badge variant={INVOICE_BADGE[invoice.status] ?? "neutral"}>
                       {invoice.status.toLowerCase()}
                     </Badge>
+                  </td>
+                  <td className="px-2 py-1 text-end">
+                    <DocRowMenu
+                      kind="invoice"
+                      id={invoice.id}
+                      number={invoice.invoiceNumber}
+                      language={invoice.language}
+                      onDuplicate={() => duplicate.mutate(invoice.id)}
+                    />
                   </td>
                 </tr>
               ))}

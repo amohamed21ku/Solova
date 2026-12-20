@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { DocRowMenu } from "~/components/documents/doc-row-menu";
 import { QUOTATION_BADGE } from "~/components/documents/status";
 import { MoneyText } from "~/components/shared/money";
 import { Badge } from "~/components/ui/badge";
@@ -18,6 +19,8 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
+import { toast } from "~/components/ui/toast";
+import { cycleUnit } from "~/lib/documents/i18n";
 import { api } from "~/trpc/react";
 
 const STATUSES = ["DRAFT", "SENT", "ACCEPTED", "REJECTED", "EXPIRED"] as const;
@@ -48,6 +51,14 @@ export function QuotationsTab() {
   const { data: rows, isLoading } = api.quotation.list.useQuery({
     companyId: companyId === "ALL" ? undefined : companyId,
     status: status === "ALL" ? undefined : (status as (typeof STATUSES)[number]),
+  });
+
+  const duplicate = api.quotation.duplicate.useMutation({
+    onSuccess: (copy) => {
+      toast.success(`Created ${copy.number}`);
+      router.push(`/accounting/quotations/${copy.id}`);
+    },
+    onError: (e) => toast.error(e.message),
   });
 
   const newHref = `/accounting/quotations/new${companyId !== "ALL" ? `?companyId=${companyId}` : ""}`;
@@ -85,7 +96,7 @@ export function QuotationsTab() {
         <EmptyState
           icon={FileText}
           title="No quotations"
-          description="Write an offer with one-time, recurring and optional items. Accepting it turns the chosen lines into an invoice."
+          description="Start from a ready template: scope of work, prices and terms. When the client accepts, it becomes an invoice."
           action={
             <Button asChild>
               <Link href={newHref}>
@@ -108,6 +119,9 @@ export function QuotationsTab() {
                 <th scope="col" className="px-4 py-2.5 text-end font-medium">Total</th>
                 <th scope="col" className="px-4 py-2.5 text-start font-medium">Status</th>
                 <th scope="col" className="px-4 py-2.5 text-start font-medium">Invoice</th>
+                <th scope="col" className="w-12 px-2 py-2.5">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -129,7 +143,17 @@ export function QuotationsTab() {
                     {q.validUntil ? new Date(q.validUntil).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-4 py-2.5 text-end font-medium text-ink">
-                    <MoneyText minor={q.totalMinor} currency={q.currencyCode} />
+                    {q.totalMinor > 0 || !q.recurring.length ? (
+                      <MoneyText minor={q.totalMinor} currency={q.currencyCode} className="block" />
+                    ) : null}
+                    {q.recurring.map((r) => (
+                      <span key={`${r.cycle}${r.intervalCount}${r.perBranch}`} className="block whitespace-nowrap">
+                        <MoneyText minor={r.totalMinor} currency={q.currencyCode} />
+                        <span className="font-normal text-ink-subtle">
+                          {r.perBranch ? " / branch" : ""} / {cycleUnit(r.cycle, r.intervalCount)}
+                        </span>
+                      </span>
+                    ))}
                   </td>
                   <td className="px-4 py-2.5">
                     <Badge variant={QUOTATION_BADGE[q.status] ?? "neutral"}>{q.status.toLowerCase()}</Badge>
@@ -147,6 +171,15 @@ export function QuotationsTab() {
                           </Link>
                         ))
                       : "—"}
+                  </td>
+                  <td className="px-2 py-1 text-end">
+                    <DocRowMenu
+                      kind="quotation"
+                      id={q.id}
+                      number={q.number}
+                      language={q.language}
+                      onDuplicate={() => duplicate.mutate(q.id)}
+                    />
                   </td>
                 </tr>
               ))}

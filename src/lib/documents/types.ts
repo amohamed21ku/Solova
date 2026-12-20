@@ -23,8 +23,13 @@ export const BILLING_CYCLES = [
 ] as const;
 export type BillingCycle = (typeof BILLING_CYCLES)[number];
 
-export const SECTION_KINDS = ["STANDARD", "RECURRING", "OPTIONAL"] as const;
+/** CONTENT sections are text blocks (scope of work, timeline…) without prices. */
+export const SECTION_KINDS = ["STANDARD", "RECURRING", "OPTIONAL", "CONTENT"] as const;
 export type SectionKind = (typeof SECTION_KINDS)[number];
+
+/** How a CONTENT section lists its items. LABELS prints periodText beside each. */
+export const LIST_STYLES = ["NUMBERED", "BULLETS", "CHECKS", "CROSSES", "LABELS", "PLAIN"] as const;
+export type ListStyle = (typeof LIST_STYLES)[number];
 
 export const OPTION_RULES = ["ANY", "ONE"] as const;
 export type OptionRule = (typeof OPTION_RULES)[number];
@@ -82,8 +87,25 @@ export interface DocSection {
   title?: string | null;
   description?: string | null;
   optionRule: OptionRule;
+  /** CONTENT sections only. */
+  listStyle?: ListStyle | null;
   translations?: Translations<SectionTextField> | null;
   lines: DocLine[];
+}
+
+/** Parts of a document that can be switched on or off; unset = the kind's default. */
+export interface DocOptions {
+  /** Acceptance and signature lines at the end (default: off). */
+  signature?: boolean;
+  /** Bank / IBAN details (default: on for invoices, off for quotations). */
+  bankDetails?: boolean;
+}
+
+export function resolveOptions(kind: "QUOTATION" | "INVOICE", options: DocOptions | null | undefined) {
+  return {
+    signature: options?.signature ?? false,
+    bankDetails: options?.bankDetails ?? kind === "INVOICE",
+  };
 }
 
 export interface DocText {
@@ -137,6 +159,7 @@ export interface SalesDocInput extends DocText {
   taxEnabled: boolean;
   /** Branches covered; empty prints per-branch prices as "… / branch". */
   branchCount?: number | null;
+  options?: DocOptions | null;
   sections: DocSection[];
   client: ClientProfile;
   /** Invoices: money received so far. */

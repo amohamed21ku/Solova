@@ -90,6 +90,26 @@ function escapeAttr(value: string) {
   return value.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
+/** A CSS string literal, safe inside a <style> element. */
+function cssString(value: string) {
+  return `"${value.replace(/[^\p{L}\p{N} .,:;·+@/_-]/gu, (c) => `\\${c.codePointAt(0)!.toString(16)} `)}"`;
+}
+
+/**
+ * Running footer for layouts that print it in the page margin, where @page
+ * boxes can't read the document: the footer note on the reading side, the
+ * business name and page number opposite. The isolates (U+2066/2067…2069)
+ * keep "1 / 3" and mixed-script text in order whatever the page direction.
+ */
+function footerVars(context: DocumentContext): string {
+  const note = String(context.doc.footerNote ?? "");
+  const name = [context.business.name, context.business.website].filter(Boolean).join(" · ");
+  const noteBox = `"\\${context.isRtl ? "2067" : "2066"} "${cssString(note)}"\\2069 "`;
+  const pageBox = `"\\2066 "${cssString(`${name}   `)}counter(page)" / "counter(pages)"\\2069 "`;
+  const [left, right] = context.isRtl ? [pageBox, noteBox] : [noteBox, pageBox];
+  return `--foot-left:${left};--foot-right:${right};`;
+}
+
 export interface RenderResult {
   html: string;
   error: string | null;
@@ -116,7 +136,7 @@ export function renderDocument(
 <meta charset="utf-8">
 <title>${hb.escapeExpression(opts.title ?? String(context.doc.number ?? "Document"))}</title>
 <style>${opts.fontCss}</style>
-<style>:root{--accent:${escapeAttr(context.brand.color)};--doc-font:"${FONT_FAMILY}",system-ui,sans-serif;}*,*::before,*::after{box-sizing:border-box;}html{-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>
+<style>:root{--accent:${escapeAttr(context.brand.color)};--doc-font:"${FONT_FAMILY}",system-ui,sans-serif;${footerVars(context)}}*,*::before,*::after{box-sizing:border-box;}html{-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>
 <style>${template.css}</style>
 </head>
 <body>
