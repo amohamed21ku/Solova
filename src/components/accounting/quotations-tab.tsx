@@ -143,9 +143,11 @@ export function QuotationsTab() {
                     {q.validUntil ? new Date(q.validUntil).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-4 py-2.5 text-end font-medium text-ink">
-                    {q.totalMinor > 0 || !q.recurring.length ? (
+                    {q.totalMinor > 0 ? (
                       <MoneyText minor={q.totalMinor} currency={q.currencyCode} className="block" />
-                    ) : null}
+                    ) : q.recurring.length ? null : (
+                      <span className="font-normal text-ink-subtle">—</span>
+                    )}
                     {q.recurring.map((r) => (
                       <span key={`${r.cycle}${r.intervalCount}${r.perBranch}`} className="block whitespace-nowrap">
                         <MoneyText minor={r.totalMinor} currency={q.currencyCode} />

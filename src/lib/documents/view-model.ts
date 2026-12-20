@@ -477,8 +477,9 @@ export function totalsView(
   const hasOneTimeLines = sections.some(
     (s) => s.kind === "STANDARD" || (s.kind === "RECURRING" && s.lines.some((l) => l.cycle === "ONE_TIME")),
   );
-  // Next to a monthly fee, a table of "Included" lines has no total of its own.
-  if (totals.grossMinor > 0 || (hasOneTimeLines && !totals.recurring.length)) {
+  // "Included" items and prices per use ("0.10 / transaction") add up to
+  // nothing yet: no total, rather than a total of 0. An invoice always has one.
+  if (totals.grossMinor > 0 || (opts.isInvoice && hasOneTimeLines && !totals.recurring.length)) {
     const show = (minor: number, pick: (x: DocTotals) => number) => split(minor, two ? pick(two) : undefined);
     groups.push({
       title: t.oneTime,
@@ -533,6 +534,31 @@ export function totalsView(
   };
 }
 
+/** The document without its totals, as if nothing added up. */
+const withoutTotals = (totals: TotalsView): TotalsView => ({
+  ...totals,
+  groups: [],
+  hasGroups: false,
+  severalGroups: false,
+  recurring: [],
+  hasRecurring: false,
+  branchNote: "",
+});
+
+/**
+ * Sections know where totals belong; this keeps the place only where there is a
+ * total to print. Without any, the KDV rate stands beside each price instead.
+ */
+const placeTotals = (sections: SectionView[], totals: TotalsView): SectionView[] => {
+  const oneTime = totals.groups.some((g) => !g.isRecurring);
+  return sections.map((s) => ({
+    ...s,
+    showTotalsAfter: s.showTotalsAfter && oneTime,
+    showGroupsAfter: s.showGroupsAfter && totals.hasGroups,
+    showTaxColumn: s.showTaxColumn || (s.showTax && !totals.hasGroups),
+  }));
+};
+
 function businessView(business: BusinessProfile) {
   return { ...business, displayName: business.legalName?.trim() || business.name };
 }
@@ -551,6 +577,8 @@ function salesContext(
   const branches = input.branchCount && input.branchCount > 0 ? input.branchCount : null;
   const options = resolveOptions(input.kind, input.options);
   const termsItems = textItems(text("terms"));
+  const sums = totalsView(input.sections, { ...common, paidMinor: input.paidMinor, isInvoice: !isQuote });
+  const totals = options.total ? sums : withoutTotals(sums);
 
   return {
     lang: lang.toLowerCase(),
@@ -585,13 +613,13 @@ function salesContext(
       showSignature: options.signature,
       showBankDetails: options.bankDetails && Boolean(business.bankDetails?.trim()),
     },
-    sections: buildSections(input.sections, common),
+    sections: placeTotals(buildSections(input.sections, common), totals),
     hasSections: input.sections.some((s) => s.lines.length > 0),
     notesItems: textItems(text("notes")),
     termsItems,
     severalTerms: termsItems.length > 1,
     longTerms: termsItems.length > 5,
-    totals: totalsView(input.sections, { ...common, paidMinor: input.paidMinor, isInvoice: !isQuote }),
+    totals,
   };
 }
 
@@ -606,6 +634,7 @@ function contractContext(
   const sections = input.quotation?.sections ?? [];
   const taxEnabled = input.quotation?.taxEnabled ?? false;
   const common = { lang, currency, taxEnabled, t, branchCount: input.branchCount };
+  const totals = totalsView(sections, common);
   const money = (minor: number | null | undefined) =>
     minor ? formatDocAmount(minor, currency, lang) : "";
   const billing =
@@ -649,13 +678,13 @@ function contractContext(
       quotationNumber: input.quotation?.number ?? "",
       footerNote: allPricesNote(currency, lang),
     },
-    sections: buildSections(sections, common),
+    sections: placeTotals(buildSections(sections, common), totals),
     hasSections: sections.some((s) => s.lines.length > 0),
     notesItems: [],
     termsItems: [],
     severalTerms: false,
     longTerms: false,
-    totals: totalsView(sections, common),
+    totals,
     bodyHtml: body ? (marked.parse(body, { async: false, gfm: true, breaks: true }) as string) : "",
   };
 }

@@ -1,12 +1,11 @@
 "use client";
 
-import { Eye, EyeOff } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
 import { labelsFor } from "~/lib/documents/i18n";
-import { type DocSection } from "~/lib/documents/types";
+import { type DocSection, resolveOptions } from "~/lib/documents/types";
 import { totalsView } from "~/lib/documents/view-model";
 import { cn } from "~/lib/utils";
 
@@ -20,24 +19,6 @@ import {
   setTaxEnabled,
   setTaxRate,
 } from "./model";
-
-/** Whether this person keeps the total in the form; the printed page always has it. */
-const TOTAL_HIDDEN = "docEditorTotalHidden";
-
-function useTotalHidden() {
-  // The editor renders after its data has loaded, so only ever in the browser.
-  const [hidden, setHidden] = useState(
-    () => typeof window !== "undefined" && window.localStorage.getItem(TOTAL_HIDDEN) === "1",
-  );
-  return [
-    hidden,
-    (next: boolean) => {
-      if (next) window.localStorage.setItem(TOTAL_HIDDEN, "1");
-      else window.localStorage.removeItem(TOTAL_HIDDEN);
-      setHidden(next);
-    },
-  ] as const;
-}
 
 /** KDV for the whole document, and what the client will pay: the same sums the document prints. */
 export function SummaryCard({
@@ -53,7 +34,6 @@ export function SummaryCard({
   readOnly?: boolean;
   onChange: (next: SalesEditorState) => void;
 }) {
-  const [totalHidden, setTotalHidden] = useTotalHidden();
   const rate = commonTaxRate(state);
   const totals = useMemo(
     () =>
@@ -66,6 +46,10 @@ export function SummaryCard({
         isInvoice: kind === "INVOICE",
       }),
     [state.sections, state.currencyCode, state.taxEnabled, state.branchCount, kind],
+  );
+  const printed = resolveOptions(kind, state.options).total;
+  const perUse = state.sections.some(
+    (s) => s.kind !== "CONTENT" && s.lines.some((l) => l.cycle === "ON_DEMAND" && !l.isIncluded && l.unitPriceMinor > 0),
   );
   const perBranch = state.sections.some((s) => s.lines.some((l) => l.perBranch && !l.isIncluded));
 
@@ -105,9 +89,20 @@ export function SummaryCard({
           </div>
           <p className="text-sm text-ink-subtle">
             {state.taxEnabled
-              ? "Prices are entered without VAT. It is added once, in the total."
+              ? totals.hasGroups && printed
+                ? "Prices are entered without VAT. It is added once, in the total."
+                : "Prices are entered without VAT. The rate is printed beside each price."
               : "The document shows no VAT."}
           </p>
+          {kind === "QUOTATION" && totals.hasGroups ? (
+            <label className="flex h-9 w-fit cursor-pointer items-center gap-2.5 text-md font-medium text-ink">
+              <Switch
+                checked={printed}
+                onCheckedChange={(total) => onChange({ ...state, options: { ...state.options, total } })}
+              />
+              Print the total
+            </label>
+          ) : null}
           {perBranch ? (
             <div>
               <InlineField label="Number of branches" className="w-56">
@@ -127,56 +122,39 @@ export function SummaryCard({
           ) : null}
         </div>
 
-        {totalHidden ? (
-          readOnly ? null : (
-            <div className="flex items-start @lg:justify-end">
-              <Button variant="ghost" size="sm" onClick={() => setTotalHidden(false)}>
-                <Eye aria-hidden />
-                Show total
-              </Button>
-            </div>
-          )
-        ) : (
-          <div>
-            <div className="space-y-4" aria-live="polite">
-              {totals.groups.map((g) => (
-                <dl key={g.title} className="space-y-1 text-md">
-                  {g.rows.map((r) => (
-                    <div key={r.label} className="flex justify-between gap-6">
-                      <dt className="text-ink-secondary">{r.label}</dt>
-                      <dd className="tabular-nums text-ink">{r.amount}</dd>
-                    </div>
-                  ))}
-                  <div
-                    className={cn(
-                      "flex items-baseline justify-between gap-6 font-semibold text-ink",
-                      g.rows.length > 0 && "border-t border-line pt-1.5",
-                    )}
-                  >
-                    <dt>{g.totalLabel}</dt>
-                    <dd className="text-lg tabular-nums">
-                      {g.total} <span className="text-sm font-normal text-ink-subtle">{state.currencyCode}</span>
-                    </dd>
+        <div className="space-y-4" aria-live="polite">
+          {totals.hasGroups && printed ? (
+            totals.groups.map((g) => (
+              <dl key={g.title} className="space-y-1 text-md">
+                {g.rows.map((r) => (
+                  <div key={r.label} className="flex justify-between gap-6">
+                    <dt className="text-ink-secondary">{r.label}</dt>
+                    <dd className="tabular-nums text-ink">{r.amount}</dd>
                   </div>
-                </dl>
-              ))}
-              {totals.hasGroups ? null : <p className="text-md text-ink-subtle">The total appears here once a line has a price.</p>}
-            </div>
-            {totals.hasGroups && !readOnly ? (
-              <div className="mt-2 flex justify-end">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  title="Only here. The total stays on the printed page."
-                  onClick={() => setTotalHidden(true)}
+                ))}
+                <div
+                  className={cn(
+                    "flex items-baseline justify-between gap-6 font-semibold text-ink",
+                    g.rows.length > 0 && "border-t border-line pt-1.5",
+                  )}
                 >
-                  <EyeOff aria-hidden />
-                  Hide total
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        )}
+                  <dt>{g.totalLabel}</dt>
+                  <dd className="text-lg tabular-nums">
+                    {g.total} <span className="text-sm font-normal text-ink-subtle">{state.currencyCode}</span>
+                  </dd>
+                </div>
+              </dl>
+            ))
+          ) : (
+            <p className="text-md text-ink-subtle">
+              {totals.hasGroups
+                ? "The page is printed without a total."
+                : perUse
+                  ? "These prices are charged per use, so no total is printed."
+                  : "The total appears here once a line has a price."}
+            </p>
+          )}
+        </div>
       </div>
     </section>
   );

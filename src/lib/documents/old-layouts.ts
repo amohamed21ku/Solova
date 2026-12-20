@@ -1,13 +1,14 @@
 import type Handlebars from "handlebars";
 
-import { type DocumentContext, type SectionView, type TotalsGroupView } from "./view-model";
+import { type DocumentContext, type SectionView } from "./view-model";
 
 /**
  * Layouts are saved copies, edited in the designer, so a workspace can be
- * printing with one written before text blocks (`isContent`) and totals per
- * billing cycle (`totals.groups`) existed. Printed as they are, such layouts
- * show a monthly price and a monthly total without the KDV between them, or no
- * total at all, and set a scope of work as a price table.
+ * printing with one written before text blocks (`isContent`), totals per
+ * billing cycle (`totals.groups`) and the signature and bank switches existed.
+ * Printed as they are, such layouts show a monthly price and a monthly total
+ * without the KDV between them, or no total at all, set a scope of work as a
+ * price table, and ignore the switches.
  *
  * Instead of rewriting people's layouts, what is missing is added while
  * rendering, where the layout prints the section it belongs to. A layout may go
@@ -28,6 +29,21 @@ const TOTALS = `{{#each @root.addedTotals}}<div class="added-totals">
     <div class="total"><span>{{totalLabel}}</span><span>{{total}} {{@root.doc.currencyLabel}}</span></div>
   </div>{{/each}}`;
 
+const signBox = (role: string, who: string) => `<div>
+      <div class="role">{{t.${role}}}</div>
+      <div class="who"><bdi>{{${who}.displayName}}</bdi></div>
+      <div class="line"><span>{{t.signName}}</span><i></i></div>
+      <div class="line"><span>{{t.signDate}}</span><i></i></div>
+      <div class="line tall"><span>{{t.signature}}</span><i></i></div>
+    </div>`;
+
+const SIGNATURES = `{{#if doc.showSignature}}<section class="added-sign">
+    <h2>{{t.acceptance}}</h2>
+    <p class="section-desc">{{t.acceptanceText}}</p>
+    <div class="boxes">${signBox("provider", "business")}${signBox("client", "client")}</div>
+  </section>{{/if}}
+  `;
+
 export const ADDED_CSS = `
 .added-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 .added-list li { display: flex; gap: 10px; break-inside: avoid; }
@@ -37,6 +53,14 @@ export const ADDED_CSS = `
 .added-totals { width: 48%; margin-block: 12px 4px; margin-inline: auto 0; break-inside: avoid; font-variant-numeric: tabular-nums; }
 .added-totals > div { display: flex; justify-content: space-between; gap: 16px; padding: 4px 10px; }
 .added-totals .total { margin-top: 4px; padding-block: 9px; border-top: 1px solid currentColor; font-size: 15px; font-weight: 700; }
+.added-sign { margin-top: 22px; break-inside: avoid; }
+.added-sign .boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; margin-top: 10px; }
+.added-sign .role { color: #6b7280; }
+.added-sign .who { font-weight: 600; }
+.added-sign .line { display: flex; gap: 10px; align-items: flex-end; margin-top: 18px; font-size: 12px; color: #6b7280; }
+.added-sign .line span { min-width: 62px; white-space: nowrap; }
+.added-sign .line i { flex: 1; border-bottom: 1px solid #9ca3af; }
+.added-sign .tall { margin-top: 32px; }
 table.lines:not(:has(th:nth-child(4))) .c-desc { width: auto; }
 `;
 
@@ -48,13 +72,27 @@ interface Missing {
   textBlocks: boolean;
   /** The layout doesn't know totals per billing cycle. */
   totals: boolean;
+  /** The layout ignores the "Signature lines" switch. */
+  signature: boolean;
+  /** The layout ignores the "Bank details" switch. */
+  bankSwitch: boolean;
 }
 
 function missingIn(html: string): Missing {
   return {
     textBlocks: !/\bisContent\b/.test(html),
     totals: !/\btotals\.groups\b/.test(html),
+    signature: !/\bshowSignature\b/.test(html),
+    bankSwitch: !/\bshowBankDetails\b/.test(html),
   };
+}
+
+/** Signature lines go after the closing texts: before the footer, or at the end of the page. */
+function withSignatures(html: string): string {
+  const footer = [...html.matchAll(/(?:<div class="spacer">\s*<\/div>\s*)?<footer\b/g)].at(-1)?.index;
+  const end = html.lastIndexOf("</div>");
+  const at = footer ?? (end >= 0 ? end : html.length);
+  return html.slice(0, at) + SIGNATURES + html.slice(at);
 }
 
 /** The loops over the document's sections, wherever the layout has them. */
@@ -86,14 +124,15 @@ interface Printing {
 /**
  * Wraps the body of each sections loop in a helper that sees what the layout
  * printed for a section and adds the missing part. Returns how to print with
- * it, or null when there is nothing to add or nowhere to add it.
+ * it, or null when nothing is missing.
  */
 export function completeLayout(hb: Hb, html: string): ((context: DocumentContext) => string) | null {
   const missing = missingIn(html);
-  if (!missing.textBlocks && !missing.totals) return null;
-  const program = hb.parse(html);
-  const loops = sectionLoops(program);
-  if (!loops.length) return null;
+  if (!Object.values(missing).some(Boolean)) return null;
+  const program = hb.parse(missing.signature ? withSignatures(html) : html);
+  const loops = missing.textBlocks || missing.totals ? sectionLoops(program) : [];
+  // Without a place to add totals, the layout keeps the ones it prints itself.
+  if (!loops.length) missing.textBlocks = missing.totals = false;
 
   const textBlock = hb.compile<SectionView>(TEXT_BLOCK);
   const totalsBlock = hb.compile<SectionView>(TOTALS);
@@ -145,17 +184,18 @@ export function completeLayout(hb: Hb, html: string): ((context: DocumentContext
  * The context for such a layout: totals it can't explain are taken out of the
  * fields it knows and handed to the added part, so nothing is printed twice.
  */
-function contextForOldLayout(context: DocumentContext, missing: Missing): DocumentContext {
+function contextForOldLayout(full: DocumentContext, missing: Missing): DocumentContext {
+  // Off on this document: the layout would print them all the same.
+  const hideBank = missing.bankSwitch && full.doc.showBankDetails === false;
+  const context = hideBank ? { ...full, business: { ...full.business, bankDetails: "" } } : full;
   if (!missing.totals) return context;
   const { totals } = context;
-  const oneTime = totals.groups.some((g) => !g.isRecurring);
   // Its own total rows belong to the one-time price tables.
-  const printsOneTime = oneTime && totals.hasLines;
-  const addedTotals: TotalsGroupView[] = totals.groups.filter((g) => g.isRecurring || !printsOneTime);
+  const printsOneTime = totals.hasLines && totals.groups.some((g) => !g.isRecurring);
   return {
     ...context,
     sections: context.sections.map((s) => ({ ...s, showTotalsAfter: s.showTotalsAfter && printsOneTime })),
     totals: { ...totals, hasLines: printsOneTime, recurring: [], hasRecurring: false },
-    addedTotals,
+    addedTotals: totals.groups.filter((g) => g.isRecurring || !printsOneTime),
   };
 }

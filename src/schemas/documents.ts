@@ -59,6 +59,7 @@ export const docOptionsInput = z
   .object({
     signature: z.boolean().optional(),
     bankDetails: z.boolean().optional(),
+    total: z.boolean().optional(),
     machine: z.array(z.string().max(20)).max(5000).optional(),
   })
   .optional()
