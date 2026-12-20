@@ -1,5 +1,6 @@
 import Handlebars from "handlebars";
 
+import { ADDED_CSS, completeLayout, contextForOldLayout } from "./old-layouts";
 import { type DocumentContext } from "./view-model";
 
 /**
@@ -38,16 +39,26 @@ hb.registerHelper("join", (list: unknown, sep: unknown) =>
   Array.isArray(list) ? list.filter(Boolean).join(typeof sep === "string" ? sep : ", ") : "",
 );
 
-const cache = new Map<string, HandlebarsTemplateDelegate>();
+interface CompiledLayout {
+  print: (context: DocumentContext) => string;
+  /** Styles for what was added to an older layout. */
+  css: string;
+}
 
-function compile(html: string): HandlebarsTemplateDelegate {
-  let fn = cache.get(html);
-  if (!fn) {
-    fn = hb.compile(html, { strict: false });
+const cache = new Map<string, CompiledLayout>();
+
+function compile(html: string): CompiledLayout {
+  let layout = cache.get(html);
+  if (!layout) {
+    const completed = completeLayout(hb, html);
+    const fn: HandlebarsTemplateDelegate = hb.compile(completed?.program ?? html, { strict: false });
+    layout = completed
+      ? { print: (context) => fn(contextForOldLayout(context, completed.missing)), css: ADDED_CSS }
+      : { print: (context) => fn(context), css: "" };
     if (cache.size > 50) cache.clear();
-    cache.set(html, fn);
+    cache.set(html, layout);
   }
-  return fn;
+  return layout;
 }
 
 // ── fonts ────────────────────────────────────────────────────────────────────
@@ -122,9 +133,12 @@ export function renderDocument(
   opts: { fontCss: string; title?: string },
 ): RenderResult {
   let body: string;
+  let addedCss = "";
   let error: string | null = null;
   try {
-    body = compile(template.html)(context);
+    const layout = compile(template.html);
+    body = layout.print(context);
+    addedCss = layout.css;
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
     body = `<pre style="white-space:pre-wrap;color:#b91c1c;font:13px/1.5 monospace;padding:24px">Template error:\n${hb.escapeExpression(error)}</pre>`;
@@ -137,7 +151,7 @@ export function renderDocument(
 <title>${hb.escapeExpression(opts.title ?? String(context.doc.number ?? "Document"))}</title>
 <style>${opts.fontCss}</style>
 <style>:root{--accent:${escapeAttr(context.brand.color)};--doc-font:"${FONT_FAMILY}",system-ui,sans-serif;${footerVars(context)}}*,*::before,*::after{box-sizing:border-box;}html{-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>
-<style>${template.css}</style>
+<style>${addedCss}${template.css}</style>
 </head>
 <body>
 ${body}

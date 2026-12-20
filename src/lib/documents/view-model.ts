@@ -161,6 +161,8 @@ export interface DocumentContext {
   severalTerms: boolean;
   longTerms: boolean;
   totals: TotalsView;
+  /** Totals added to a layout that can't print them itself (old-layouts.ts). */
+  addedTotals?: TotalsGroupView[];
   /** Contracts only: clauses rendered from Markdown. */
   bodyHtml?: string;
 }
@@ -299,10 +301,15 @@ export function buildSections(
   const decimals = usesDecimals(sections, currency, taxEnabled, branchCount);
   const money = (minor: number) => formatDocAmount(minor, currency, lang, decimals);
   const lastStandard = sections.map((s) => s.kind).lastIndexOf("STANDARD");
-  const lastPriced = sections.reduce(
-    (last, s, i) => ((s.kind === "STANDARD" || s.kind === "RECURRING") && s.lines.length ? i : last),
-    -1,
-  );
+  // Totals stand under the prices they add up: a table of "Included" items
+  // after them doesn't pull the totals away.
+  const lastTable = (counts: (s: DocSection) => boolean) =>
+    sections.reduce(
+      (last, s, i) => ((s.kind === "STANDARD" || s.kind === "RECURRING") && s.lines.length && counts(s) ? i : last),
+      -1,
+    );
+  const withPrices = lastTable((s) => s.lines.some((l) => !l.isIncluded));
+  const lastPriced = withPrices >= 0 ? withPrices : lastTable(() => true);
 
   return sections
     .map((section, index): SectionView => {

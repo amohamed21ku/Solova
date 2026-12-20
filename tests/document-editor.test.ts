@@ -19,9 +19,11 @@ import {
   writeText,
 } from "~/components/documents/editor/model";
 import { STARTERS, starterContent } from "~/lib/documents/blocks";
+import { builtinFor } from "~/lib/documents/builtin-templates";
 import { labelsFor } from "~/lib/documents/i18n";
+import { renderDocument } from "~/lib/documents/render";
 import { type DocSection, resolveOptions } from "~/lib/documents/types";
-import { totalsView } from "~/lib/documents/view-model";
+import { buildDocumentContext, totalsView } from "~/lib/documents/view-model";
 import { appRouter } from "~/server/api/root";
 import { createCallerFactory } from "~/server/api/trpc";
 import { ensureDefaultTemplates } from "~/server/services/documents/load";
@@ -141,6 +143,81 @@ describe("what a quotation adds up to", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]!.rows).toEqual([]);
     expect(groups[0]!.total).toBe("500");
+  });
+});
+
+/** A layout saved from the designer before text blocks and monthly totals existed. */
+const OLD_LAYOUT = `{{#each sections}}
+  <h2>{{title}}</h2>
+  <table>{{#each lines}}<tr><td>{{description}}</td>{{#if ../showTax}}<td>{{taxRate}}</td>{{/if}}<td>{{amount}}</td></tr>{{/each}}</table>
+  {{#if showTotalsAfter}}
+    {{#if @root.totals.total}}<p>{{@root.t.subtotal}} {{@root.totals.subtotal}}</p>{{#each @root.totals.taxes}}<p>{{label}} {{amount}}</p>{{/each}}<p>{{@root.t.total}} {{@root.totals.total}}</p>{{/if}}
+    {{#if @root.totals.hasRecurring}}<h4>RECURRING CHARGES</h4>{{#each @root.totals.recurring}}<p>{{label}} {{amount}}</p>{{/each}}{{/if}}
+  {{/if}}
+{{/each}}<footer>{{doc.footerNote}}</footer>`;
+
+const BUSINESS = { name: "MexCode", accentColor: "#1d5cff" } as never;
+
+/** The text of the printed page, in reading order. */
+function printed(state: SalesEditorState, html: string, lang: "EN" | "TR" | "AR" = "EN") {
+  const input = editorToDocInput("QUOTATION", state, { number: "Q-1", client: { name: "Client" } } as never);
+  const page = renderDocument({ html, css: "" }, buildDocumentContext(input, BUSINESS, lang), { fontCss: "" });
+  expect(page.error).toBeNull();
+  return page.html
+    .slice(page.html.indexOf("<body>"))
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+describe("layouts saved before monthly totals existed", () => {
+  const price = () => {
+    const s = blankPriceSection("STANDARD", 20);
+    return withLines("QUOTATION", { ...s, title: "Service Fees" }, [
+      { ...s.lines[0]!, description: "Odoo ERP support", unitPriceMinor: 50_000, cycle: "MONTHLY" },
+    ]);
+  };
+  const scope = () => {
+    const s = blankPriceSection("STANDARD", 20);
+    return { ...s, title: "Scope of Work", lines: [{ ...s.lines[0]!, description: "Bug fixes", isIncluded: true }] };
+  };
+  const BREAKDOWN = "Subtotal 500 VAT 20% 100 Total per month 600 USD";
+
+  it("print 500 + 100 = 600 once, right under the price", () => {
+    const text = printed(blank({ sections: [price(), scope()] }), OLD_LAYOUT);
+    expect(text).toContain(`Odoo ERP support 20% 500 / month ${BREAKDOWN} Scope of Work`);
+    expect(text.match(/600/g)).toHaveLength(1);
+    expect(text).not.toContain("RECURRING CHARGES");
+  });
+
+  it("keep the total when the scope becomes a text block, which prints as a list", () => {
+    const text = printed(blank({ sections: [price(), toTextBlock(scope())] }), OLD_LAYOUT);
+    expect(text).toContain(BREAKDOWN);
+    expect(text).toMatch(/Scope of Work 1 Bug fixes/);
+  });
+
+  it("print their own one-time total, and the monthly one beside it", () => {
+    const setup = blankPriceSection("STANDARD", 20);
+    setup.lines[0] = { ...setup.lines[0]!, description: "Set-up", unitPriceMinor: 100_000 };
+    const text = printed(blank({ sections: [setup, price()] }), OLD_LAYOUT);
+    expect(text).toContain("Set-up 20% 1,000 Subtotal 1,000 VAT 20% 200 Total 1,200");
+    expect(text).toContain(BREAKDOWN);
+    expect(text.match(/1,200/g)).toHaveLength(1);
+  });
+
+  it("say it in Turkish", () => {
+    expect(printed(blank({ sections: [price()] }), OLD_LAYOUT, "TR")).toContain(
+      "Ara toplam 500 KDV %20 100 Aylık toplam 600",
+    );
+  });
+
+  it("leave layouts that print these themselves alone", () => {
+    for (const key of ["modern-quotation", "classic-quotation"]) {
+      const { html } = builtinFor("QUOTATION", key);
+      const text = printed(blank({ sections: [price(), scope()] }), html);
+      expect(text.match(/600/g), key).toHaveLength(1);
+      expect(text, key).toContain("VAT 20% 100");
+    }
   });
 });
 
