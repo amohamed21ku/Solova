@@ -6,7 +6,7 @@ import { TRPCError } from "@trpc/server";
 
 import { env } from "~/env";
 import { builtinFor, LAYOUT_VERSION } from "~/lib/documents/builtin-templates";
-import { isRecurringCycle } from "~/lib/documents/calc";
+import { isRate, isRecurringCycle } from "~/lib/documents/calc";
 import {
   type BusinessProfile,
   type ClientProfile,
@@ -110,6 +110,7 @@ type DbLine = {
   taxEnabled: boolean;
   taxRatePct: Prisma.Decimal;
   perBranch: boolean;
+  perUse?: boolean;
   translations: Prisma.JsonValue;
   productId?: string | null;
   sourceId?: string | null;
@@ -159,6 +160,7 @@ export function toDocSections(sections: DbSection[]): DocSection[] {
       taxEnabled: l.taxEnabled,
       taxRatePct: Number(l.taxRatePct),
       perBranch: l.perBranch,
+      perUse: l.perUse ?? false,
       translations: json<Translations<"description" | "details" | "unit" | "periodText">>(
         l.translations,
       ),
@@ -285,7 +287,7 @@ export async function loadContractDoc(db: Tx, id: string) {
         .filter((s) => s.kind !== "OPTIONAL")
         .map((s) =>
           scheduled && s.kind === "RECURRING"
-            ? { ...s, lines: s.lines.filter((l) => !isRecurringCycle(l.cycle)) }
+            ? { ...s, lines: s.lines.filter((l) => isRate(l) || !isRecurringCycle(l.cycle)) }
             : s,
         )
         .filter((s) => s.lines.length > 0 || s.kind === "CONTENT")

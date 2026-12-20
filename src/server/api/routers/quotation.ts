@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
 import { termsForInvoice } from "~/lib/documents/blocks";
-import { computeTotals, isRecurringCycle } from "~/lib/documents/calc";
+import { computeTotals, isRate, isRecurringCycle } from "~/lib/documents/calc";
 import { DEFAULT_CLAUSES } from "~/lib/documents/contract-clauses";
 import { labelsFor } from "~/lib/documents/i18n";
 import { type DocLang } from "~/lib/documents/types";
@@ -320,6 +320,11 @@ export const quotationRouter = createTRPCRouter({
           // Text sections (scope of work…) have nothing to bill.
           lines: s.kind === "CONTENT" ? [] : s.lines.filter((_, j) => chosen.has(`${i}.${j}`)),
         }))
+        // How much was used is not known yet: the draft invoice asks for it.
+        .map((s) => ({
+          ...s,
+          lines: s.lines.map((l) => (isRate(l) && l.quantity === 1 ? { ...l, quantity: 0 } : l)),
+        }))
         .filter((s) => s.lines.length > 0) as QuotationInput["sections"];
       if (!picked.length) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Pick at least one line." });
@@ -329,10 +334,11 @@ export const quotationRouter = createTRPCRouter({
       // every period with the branch count of the day); the first invoice
       // keeps the one-time lines.
       const schedule = input.createContract && input.scheduleRecurring;
-      const recurringLines = schedule ? picked.flatMap((s) => s.lines.filter((l) => isRecurringCycle(l.cycle))) : [];
+      const onSchedule = (l: (typeof picked)[number]["lines"][number]) => isRecurringCycle(l.cycle) && !isRate(l);
+      const recurringLines = schedule ? picked.flatMap((s) => s.lines.filter(onSchedule)) : [];
       const billed = (
         schedule
-          ? picked.map((s) => ({ ...s, lines: s.lines.filter((l) => !isRecurringCycle(l.cycle)) }))
+          ? picked.map((s) => ({ ...s, lines: s.lines.filter((l) => !onSchedule(l)) }))
           : picked
       ).filter((s) => s.lines.length > 0);
 

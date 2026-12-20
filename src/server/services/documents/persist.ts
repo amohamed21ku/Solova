@@ -24,7 +24,7 @@ function lineData(
 ) {
   // Text items have no price: nothing on them may ever reach a total.
   const text = kind === "CONTENT";
-  if (text) line = { ...line, unitPriceMinor: 0, quantity: 1, discountPct: 0, cycle: "ONE_TIME", perBranch: false, isIncluded: true, productId: null };
+  if (text) line = { ...line, unitPriceMinor: 0, quantity: 1, discountPct: 0, cycle: "ONE_TIME", perBranch: false, perUse: false, isIncluded: true, productId: null };
   const amounts = computeLine(line, taxEnabled, branchCount);
   return {
     position: index,
@@ -92,6 +92,7 @@ export async function replaceQuotationSections(
         lines: {
           create: section.lines.map((line, j) => ({
             ...lineData(line, j, section.kind, taxEnabled, branchCount),
+            perUse: section.kind !== "CONTENT" && line.perUse,
             productId: line.productId ?? null,
           })),
         },

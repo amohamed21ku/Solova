@@ -17,7 +17,7 @@ import { type BillingCycle, type DocLine, type DocSection } from "./types";
  * STANDARD sections add up to the document total, whatever their lines'
  * cycles (an invoice charges everything on it). RECURRING sections are
  * totalled by cycle instead: monthly lines make a monthly total with its own
- * KDV, one-time lines join the document total, and on-demand rates ("75 /
+ * KDV, one-time lines join the document total, and prices per use ("75 /
  * hour") are not totalled. OPTIONAL sections are extras the client may pick,
  * and CONTENT sections are text — neither reaches a total.
  */
@@ -68,6 +68,14 @@ export function computeLine(
     ? Math.round((netMinor * line.taxRatePct) / 100)
     : 0;
   return { grossMinor, discountMinor, netMinor, taxMinor, totalMinor: netMinor + taxMinor };
+}
+
+/**
+ * A price per unit used ("75 / hour", "0.10 / transaction"): how much is used is
+ * only known when it is billed, so a quotation never totals it.
+ */
+export function isRate(line: Pick<DocLine, "cycle" | "perUse">): boolean {
+  return line.cycle === "ON_DEMAND" || Boolean(line.perUse);
 }
 
 /** Cycles a contract can bill on its own schedule. */
@@ -174,8 +182,8 @@ export function computeTotals(
         if (taxed) addTax(totals.taxes, line.taxRatePct, a);
         continue;
       }
-      // "Included" lines add nothing, and on-demand rates have no total.
-      if (line.isIncluded || line.cycle === "ON_DEMAND") continue;
+      // "Included" lines add nothing, and prices per use have no total.
+      if (line.isIncluded || isRate(line)) continue;
       const intervalCount = line.cycle === "EVERY_N_MONTHS" ? line.intervalCount : 1;
       const key = `${line.cycle}:${intervalCount}:${openBranch}`;
       const bucket = recurring.get(key) ?? {

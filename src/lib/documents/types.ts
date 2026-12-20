@@ -78,6 +78,8 @@ export interface DocLine {
   taxRatePct: number;
   /** Price is per branch: multiplied by the document's branch count. */
   perBranch?: boolean;
+  /** Price per unit used, billed every `cycle` ("0.10 / transaction / month"). Quotations only. */
+  perUse?: boolean;
   translations?: Translations<LineTextField> | null;
 }
 

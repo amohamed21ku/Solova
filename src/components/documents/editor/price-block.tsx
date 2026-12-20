@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
+import { isRate } from "~/lib/documents/calc";
 import { cycleLabel, LANGUAGE_NAMES_EN } from "~/lib/documents/i18n";
 import { type BillingCycle, type OptionRule } from "~/lib/documents/types";
 import { minorUnitFactor } from "~/lib/money";
@@ -54,16 +55,23 @@ export interface CatalogueItem {
   currencyCode: string | null;
 }
 
-const CYCLES: { value: BillingCycle; label: string }[] = [
-  { value: "ONE_TIME", label: "One-time" },
-  { value: "MONTHLY", label: "Monthly" },
-  { value: "YEARLY", label: "Yearly" },
-  { value: "QUARTERLY", label: "Every 3 months" },
-  { value: "SEMI_ANNUAL", label: "Every 6 months" },
-  { value: "EVERY_N_MONTHS", label: "Every … months" },
-  { value: "WEEKLY", label: "Weekly" },
-  { value: "DAILY", label: "Daily" },
-  { value: "ON_DEMAND", label: "Rate, on demand" },
+/**
+ * How a line is charged, most used first. "Per use" is a price per unit used
+ * ("0.10 / transaction"): the quantity is only known when the client is billed.
+ */
+const PRICING: { value: string; cycle: BillingCycle; perUse?: boolean; label: string }[] = [
+  { value: "ONE_TIME", cycle: "ONE_TIME", label: "One-time" },
+  { value: "MONTHLY", cycle: "MONTHLY", label: "Monthly" },
+  { value: "YEARLY", cycle: "YEARLY", label: "Yearly" },
+  { value: "USE_MONTHLY", cycle: "MONTHLY", perUse: true, label: "Per use, monthly" },
+  { value: "ON_DEMAND", cycle: "ON_DEMAND", label: "Per use, on demand" },
+  { value: "QUARTERLY", cycle: "QUARTERLY", label: "Every 3 months" },
+  { value: "SEMI_ANNUAL", cycle: "SEMI_ANNUAL", label: "Every 6 months" },
+  { value: "EVERY_N_MONTHS", cycle: "EVERY_N_MONTHS", label: "Every … months" },
+  { value: "WEEKLY", cycle: "WEEKLY", label: "Weekly" },
+  { value: "DAILY", cycle: "DAILY", label: "Daily" },
+  { value: "USE_WEEKLY", cycle: "WEEKLY", perUse: true, label: "Per use, weekly" },
+  { value: "USE_YEARLY", cycle: "YEARLY", perUse: true, label: "Per use, yearly" },
 ];
 
 const thisMonth = new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" });
@@ -308,6 +316,16 @@ function PriceLine({
   const base = (value: string | null | undefined, fallback: string) =>
     translating ? `${LANGUAGE_NAMES_EN[writing.main]}: ${value ?? ""}` : fallback;
   const name = line.description || `line ${index + 1}`;
+  const amount = lineAmount(line, branchCount) / factor;
+  // An invoice counts what was used, so there it is a quantity like any other.
+  const perUse = kind === "QUOTATION" && isRate(line);
+  const pricing = line.perUse ? `USE_${line.cycle}` : line.cycle;
+  function setPricing(value: string) {
+    const { cycle, perUse = false } = PRICING.find((p) => p.value === value)!;
+    const next = { ...line, cycle, perUse, ...(perUse || cycle === "ON_DEMAND" ? { quantity: 1 } : {}) };
+    // Writing the unit again picks up its ready-made translations.
+    onChange(line.unit ? writeText(writeText(next, "unit", "", writing), "unit", line.unit, writing) : next);
+  }
   const showDetails = translating ? Boolean(line.details) : Boolean(line.details) || details;
   const extras = [
     line.discountPct > 0 ? `${line.discountPct}% discount` : null,
@@ -348,7 +366,7 @@ function PriceLine({
         >
           {line.isIncluded
             ? "Included"
-            : (lineAmount(line, branchCount) / factor).toLocaleString("en-US", { maximumFractionDigits: 2 })}
+            : amount.toLocaleString("en-US", { minimumFractionDigits: amount % 1 ? decimals : 0, maximumFractionDigits: 2 })}
         </output>
         {readOnly || translating ? null : (
           <LineOptions
@@ -396,16 +414,18 @@ function PriceLine({
         ) : null
       ) : line.isIncluded ? null : (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-          <InlineField label="Qty" className="w-24">
-            <BareNumber
-              aria-label={`Quantity of ${name}`}
-              value={line.quantity}
-              onValueChange={(v) => set({ quantity: v })}
-              decimals={4}
-              max={1_000_000}
-            />
-          </InlineField>
-          <InlineField label="Price" suffix={currency} className="w-44">
+          {perUse ? null : (
+            <InlineField label="Qty" className="w-24">
+              <BareNumber
+                aria-label={`Quantity of ${name}`}
+                value={line.quantity}
+                onValueChange={(v) => set({ quantity: v })}
+                decimals={4}
+                max={1_000_000}
+              />
+            </InlineField>
+          )}
+          <InlineField label="Price" suffix={currency} className={perUse ? "w-36" : "w-44"}>
             <BareNumber
               aria-label={`Price of ${name}`}
               value={line.unitPriceMinor / factor}
@@ -416,12 +436,12 @@ function PriceLine({
             />
           </InlineField>
           {kind === "QUOTATION" ? (
-            <Select value={line.cycle} onValueChange={(v) => set({ cycle: v as BillingCycle })}>
-              <SelectTrigger aria-label={`How often ${name} is charged`} className="w-40">
+            <Select value={pricing} onValueChange={setPricing}>
+              <SelectTrigger aria-label={`How ${name} is charged`} className={perUse ? "w-44" : "w-40"}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {CYCLES.map((c) => (
+                {PRICING.map((c) => (
                   <SelectItem key={c.value} value={c.value}>
                     {c.label}
                   </SelectItem>
@@ -450,12 +470,12 @@ function PriceLine({
               />
             </InlineField>
           ) : null}
-          {line.cycle === "ON_DEMAND" || line.unit ? (
-            <InlineField label={line.cycle === "ON_DEMAND" ? "Per" : "Unit"} className="w-32">
+          {perUse || line.unit ? (
+            <InlineField label={perUse ? "Per" : "Unit"} className="w-36">
               <BareInput
                 aria-label={`Unit of ${name}`}
                 value={line.unit ?? ""}
-                placeholder="hour"
+                placeholder={line.perUse ? "transaction" : "hour"}
                 maxLength={40}
                 onChange={(e) => text("unit", e.target.value)}
               />
