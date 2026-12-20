@@ -25,6 +25,7 @@ export function DocWorkspace({
   previewError,
   previewLang,
   onPreviewLang,
+  previewTools,
   saved,
   onSave,
 }: {
@@ -38,6 +39,8 @@ export function DocWorkspace({
   previewError?: string | null;
   previewLang: DocLang;
   onPreviewLang: (lang: DocLang) => void;
+  /** Beside the language switch. */
+  previewTools?: React.ReactNode;
   /** What the PDF is made from. `prepare` saves pending changes first. */
   saved?: {
     kind: DocumentKindPath;
@@ -114,9 +117,10 @@ export function DocWorkspace({
             !showPreview && "xl:hidden",
           )}
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
             <LanguageSwitch value={previewLang} onChange={onPreviewLang} label="Language of the document shown" />
-            <Button variant="ghost" size="sm" className="hidden xl:inline-flex" onClick={() => setShowPreview(false)}>
+            {previewTools}
+            <Button variant="ghost" size="sm" className="ms-auto hidden xl:inline-flex" onClick={() => setShowPreview(false)}>
               <EyeOff aria-hidden />
               Hide preview
             </Button>

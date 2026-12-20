@@ -17,7 +17,7 @@ const translationsOf = <F extends readonly [string, ...string[]]>(fields: F) =>
   z
     .record(
       z.enum(["en", "tr", "ar"]),
-      z.record(z.enum(fields), z.string().max(5000)).optional(),
+      z.record(z.enum(fields), z.string().max(10_000)).optional(),
     )
     .optional()
     .nullable();
@@ -56,7 +56,11 @@ export const docSectionInput = z.object({
 });
 
 export const docOptionsInput = z
-  .object({ signature: z.boolean().optional(), bankDetails: z.boolean().optional() })
+  .object({
+    signature: z.boolean().optional(),
+    bankDetails: z.boolean().optional(),
+    machine: z.array(z.string().max(20)).max(5000).optional(),
+  })
   .optional()
   .nullable();
 
@@ -108,6 +112,17 @@ export const invoiceDocInput = z.object({
   splitTemplateId: uuid.optional().nullable(),
 });
 export type InvoiceDocInput = z.infer<typeof invoiceDocInput>;
+
+/** Texts of one document, to put into other languages. */
+export const translateInput = z.object({
+  from: docLanguage,
+  to: docLanguage,
+  texts: z
+    .array(z.object({ role: z.string().max(60), text: z.string().trim().min(1).max(10_000) }))
+    .min(1)
+    .max(1000)
+    .refine((t) => t.reduce((n, x) => n + x.text.length, 0) <= 60_000, "This document is too long to translate at once."),
+});
 
 export const acceptQuotationInput = z.object({
   id: uuid,

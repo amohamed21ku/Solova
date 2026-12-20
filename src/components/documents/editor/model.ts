@@ -271,6 +271,8 @@ export function editorToDocInput(
 export interface Writing {
   main: DocLang;
   lang: DocLang;
+  /** Marks of the translations ChatGPT made (DocOptions.machine). */
+  machine?: ReadonlySet<string>;
 }
 
 type LangKey = "en" | "tr" | "ar";
@@ -278,6 +280,18 @@ const langKey = (lang: DocLang) => lang.toLowerCase() as LangKey;
 
 interface Translated {
   translations?: Translations | null;
+}
+
+/** A short mark that recognises a machine translation as long as nobody edits it. */
+export function machineMark(lang: DocLang, text: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (const c of `${lang}:${text}`) {
+    const n = c.codePointAt(0)!;
+    a = Math.imul(a ^ n, 2654435761);
+    b = Math.imul(b ^ n, 1597334677);
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
 }
 
 /** What the field holds in the language being written ("" = not translated yet). */
@@ -299,7 +313,8 @@ function withTranslation(translations: Translations, lang: DocLang, field: strin
  * honest: while a translation is the library's version of the old text, it
  * follows the new one (and is dropped when the library has none), so a
  * document never prints a translation of something that has since been
- * rewritten. Translations typed by hand are never touched.
+ * rewritten. The same goes for ChatGPT's translations nobody has edited.
+ * Translations typed by hand are never touched.
  */
 export function writeText<T extends Translated>(obj: T, field: keyof T & string, value: string, w: Writing): T {
   if (w.lang !== w.main) {
@@ -311,7 +326,8 @@ export function writeText<T extends Translated>(obj: T, field: keyof T & string,
   for (const lang of DOC_LANGUAGES) {
     if (lang === w.main) continue;
     const current = translations[langKey(lang)]?.[field] ?? null;
-    if (current !== translate(before, w.main, lang)) continue;
+    const isMachine = current !== null && value !== before && Boolean(w.machine?.has(machineMark(lang, current)));
+    if (!isMachine && current !== translate(before, w.main, lang)) continue;
     const next = translate(value, w.main, lang);
     if (next !== current) translations = withTranslation(translations, lang, field, next);
   }
@@ -353,25 +369,102 @@ export function switchLanguage(state: SalesEditorState, to: DocLang): SalesEdito
   };
 }
 
-/** How many printed texts have no version in `lang` yet. */
-export function missingTranslations(state: SalesEditorState, lang: DocLang): number {
-  if (lang === state.language) return 0;
-  const key = langKey(lang);
-  const missing = <T extends Translated>(obj: T, fields: readonly (keyof T & string)[]) =>
-    fields.filter((f) => {
-      const base = obj[f] as string | null | undefined;
-      // Digits and symbols ("40%", "2–3") read the same in every language.
-      return Boolean(base && /\p{L}/u.test(base) && !obj.translations?.[key]?.[f]?.trim());
-    }).length;
-  return (
-    missing(state, DOC_FIELDS) +
-    state.sections.reduce(
-      (n, s) =>
-        n + missing(s, SECTION_TEXT_FIELDS) + s.lines.reduce((m, l) => m + missing(l, LINE_TEXT_FIELDS), 0),
-      0,
-    )
-  );
+/** One printed text without a version in some language, and where it belongs. */
+export interface MissingText {
+  /** Key of the section or line; "" = the document itself. */
+  owner: string;
+  field: string;
+  /** What it is on the page. */
+  role: string;
+  text: string;
 }
+
+const ROLES = {
+  title: "document title",
+  subtitle: "subtitle",
+  subject: "subject of the document",
+  notes: "note to the client",
+  terms: "terms and conditions, one per line",
+  footerNote: "small note at the foot of the page",
+} as const;
+
+/** The printed texts that have no version in `lang` yet, in page order. */
+export function missingTexts(state: SalesEditorState, lang: DocLang): MissingText[] {
+  if (lang === state.language) return [];
+  const key = langKey(lang);
+  const missing = <T extends Translated>(owner: string, obj: T, roles: Partial<Record<keyof T & string, string>>) =>
+    Object.entries(roles).flatMap(([field, role]): MissingText[] => {
+      const text = obj[field as keyof T] as string | null | undefined;
+      // Digits and symbols ("40%", "2–3") read the same in every language.
+      if (!text || !/\p{L}/u.test(text) || obj.translations?.[key]?.[field]?.trim()) return [];
+      return [{ owner, field, role: role as string, text }];
+    });
+  const { notes, terms, footerNote, ...top } = ROLES;
+  return [
+    ...missing("", state, top),
+    ...state.sections.flatMap((s) => [
+      ...missing(s.key, s, { title: "heading", description: "paragraph under a heading" }),
+      ...s.lines.flatMap((l) =>
+        missing(l.key, l, {
+          periodText: "label or period beside an item",
+          description: s.kind === "CONTENT" ? "list item" : "item in a price table",
+          details: "details under an item",
+          unit: 'unit of a price, as in "75 / hour"',
+        }),
+      ),
+    ]),
+    ...missing("", state, { notes, terms, footerNote }),
+  ];
+}
+
+/** How many printed texts have no version in `lang` yet. */
+export const missingTranslations = (state: SalesEditorState, lang: DocLang): number => missingTexts(state, lang).length;
+
+/**
+ * Fills in translations that came back for `texts`. Translating takes a few
+ * seconds in which the person may go on writing: a text that has changed or
+ * was translated by hand meanwhile is left alone.
+ */
+export function withMachineTranslations(
+  state: SalesEditorState,
+  lang: DocLang,
+  texts: MissingText[],
+  results: (string | null)[],
+): SalesEditorState {
+  const key = langKey(lang);
+  const marks = new Set(state.options.machine ?? []);
+  const byOwner = new Map<string, { field: string; text: string; result: string }[]>();
+  texts.forEach(({ owner, field, text }, i) => {
+    const result = results[i]?.trim();
+    if (result) byOwner.set(owner, [...(byOwner.get(owner) ?? []), { field, text, result }]);
+  });
+  const fill = <T extends Translated>(owner: string, obj: T): T => {
+    let translations = obj.translations ?? {};
+    for (const { field, text, result } of byOwner.get(owner) ?? []) {
+      if (obj[field as keyof T] !== text || translations[key]?.[field]?.trim()) continue;
+      translations = withTranslation(translations, lang, field, result);
+      marks.add(machineMark(lang, result));
+    }
+    return translations === obj.translations ? obj : { ...obj, translations };
+  };
+  const sections = state.sections.map((s) => ({ ...fill(s.key, s), lines: s.lines.map((l) => fill(l.key, l)) }));
+  const next = { ...fill("", state), sections };
+  // Marks of translations that are gone or were edited since are let go.
+  const used = DOC_LANGUAGES.flatMap((l) => machineTexts(next, l, marks));
+  return used.length ? { ...next, options: { ...next.options, machine: [...new Set(used)] } } : next;
+}
+
+/** The marks, among `marks`, of translations into `lang` that are still in the document. */
+function machineTexts(state: SalesEditorState, lang: DocLang, marks: ReadonlySet<string>): string[] {
+  const key = langKey(lang);
+  const of = (obj: Translated) =>
+    Object.values(obj.translations?.[key] ?? {}).flatMap((t) => (t ? [machineMark(lang, t)] : []));
+  return [of(state), ...state.sections.flatMap((s) => [of(s), ...s.lines.map(of)])].flat().filter((m) => marks.has(m));
+}
+
+/** Whether `lang` still has translations from ChatGPT that nobody has edited. */
+export const hasMachineTranslations = (state: SalesEditorState, lang: DocLang): boolean =>
+  machineTexts(state, lang, new Set(state.options.machine ?? [])).length > 0;
 
 // ── changes to blocks ────────────────────────────────────────────────────────
 

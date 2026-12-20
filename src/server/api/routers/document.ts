@@ -12,6 +12,7 @@ import {
   documentPresetPayload,
   presetInput,
   templateInput,
+  translateInput,
 } from "~/schemas/documents";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import {
@@ -19,6 +20,7 @@ import {
   loadDocument,
   resolveTemplate,
 } from "~/server/services/documents/load";
+import { canTranslate, translateTexts } from "~/server/services/documents/translate";
 
 /**
  * Document templates (the designer) and the "render kit" — template, business
@@ -252,4 +254,15 @@ export const documentRouter = createTRPCRouter({
     }),
 
   business: protectedProcedure.query(({ ctx }) => loadBusiness(ctx.db)),
+
+  /** Whether this server has a key to translate with. */
+  canTranslate: protectedProcedure.query(() => canTranslate()),
+
+  /** Translations for the texts, in order; null where none could be trusted. Nothing is stored. */
+  translate: protectedProcedure.input(translateInput).mutation(({ input }) => {
+    if (!canTranslate()) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Translation is not set up on this server." });
+    }
+    return translateTexts(input.from, input.to, input.texts);
+  }),
 });

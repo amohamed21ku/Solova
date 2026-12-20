@@ -99,6 +99,8 @@ export interface DocOptions {
   signature?: boolean;
   /** Bank / IBAN details (default: on for invoices, off for quotations). */
   bankDetails?: boolean;
+  /** Marks of translations made by ChatGPT and not edited since (editor/model.ts, machineMark). */
+  machine?: string[];
 }
 
 export function resolveOptions(kind: "QUOTATION" | "INVOICE", options: DocOptions | null | undefined) {

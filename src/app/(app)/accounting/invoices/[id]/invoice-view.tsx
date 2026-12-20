@@ -12,7 +12,9 @@ import { INVOICE_BADGE } from "~/components/documents/status";
 import { editorPayload, editorToDocInput, saveProblem } from "~/components/documents/editor/model";
 import { SalesDocEditor } from "~/components/documents/sales-doc-editor";
 import { SaveTemplateDialog } from "~/components/documents/save-template-dialog";
+import { TranslateButton } from "~/components/documents/translate-button";
 import { useClientProfile, usePreview, useSalesDocState } from "~/components/documents/use-sales-doc";
+import { useTranslate } from "~/components/documents/use-translate";
 import { Field } from "~/components/shared/field";
 import { MoneyText } from "~/components/shared/money";
 import { Badge } from "~/components/ui/badge";
@@ -90,11 +92,13 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
   const [payOpen, setPayOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
 
+  const status = saved?.status ?? "DRAFT";
+  const editable = isNew || status === "DRAFT";
+  const translate = useTranslate(state, setState, editable);
+
   if ((!isNew && isLoading) || !state) return <Skeleton className="h-[70dvh]" />;
   if (!isNew && !saved) return <p className="text-ink-secondary">Invoice not found.</p>;
 
-  const status = saved?.status ?? "DRAFT";
-  const editable = isNew || status === "DRAFT";
   const balance = saved ? saved.totalMinor - saved.paidMinor : 0;
 
   /** Saves and returns the document; null when something stopped it. */
@@ -235,6 +239,7 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
         previewError={preview.error}
         previewLang={lang}
         onPreviewLang={setPreviewLang}
+        previewTools={<TranslateButton translating={translate} />}
         saved={{ kind: "invoice", id, number: saved?.invoiceNumber ?? "", dirty, prepare: editable ? save : undefined }}
         onSave={editable ? () => void save() : undefined}
       >
@@ -288,6 +293,7 @@ export function InvoiceView({ id, companyId }: { id: string | null; companyId: s
           onLang={setPreviewLang}
           readOnly={!editable}
           start={isNew ? { from: startedFrom } : null}
+          translate={translate}
         />
       </DocWorkspace>
 
