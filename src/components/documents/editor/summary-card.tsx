@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
+import { Eye, EyeOff } from "lucide-react";
+import { useMemo, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
@@ -20,6 +21,24 @@ import {
   setTaxRate,
 } from "./model";
 
+/** Whether this person keeps the total in the form; the printed page always has it. */
+const TOTAL_HIDDEN = "docEditorTotalHidden";
+
+function useTotalHidden() {
+  // The editor renders after its data has loaded, so only ever in the browser.
+  const [hidden, setHidden] = useState(
+    () => typeof window !== "undefined" && window.localStorage.getItem(TOTAL_HIDDEN) === "1",
+  );
+  return [
+    hidden,
+    (next: boolean) => {
+      if (next) window.localStorage.setItem(TOTAL_HIDDEN, "1");
+      else window.localStorage.removeItem(TOTAL_HIDDEN);
+      setHidden(next);
+    },
+  ] as const;
+}
+
 /** KDV for the whole document, and what the client will pay: the same sums the document prints. */
 export function SummaryCard({
   kind,
@@ -34,6 +53,7 @@ export function SummaryCard({
   readOnly?: boolean;
   onChange: (next: SalesEditorState) => void;
 }) {
+  const [totalHidden, setTotalHidden] = useTotalHidden();
   const rate = commonTaxRate(state);
   const totals = useMemo(
     () =>
@@ -107,30 +127,56 @@ export function SummaryCard({
           ) : null}
         </div>
 
-        <div className="space-y-4" aria-live="polite">
-          {totals.groups.map((g) => (
-            <dl key={g.title} className="space-y-1 text-md">
-              {g.rows.map((r) => (
-                <div key={r.label} className="flex justify-between gap-6">
-                  <dt className="text-ink-secondary">{r.label}</dt>
-                  <dd className="tabular-nums text-ink">{r.amount}</dd>
-                </div>
+        {totalHidden ? (
+          readOnly ? null : (
+            <div className="flex items-start @lg:justify-end">
+              <Button variant="ghost" size="sm" onClick={() => setTotalHidden(false)}>
+                <Eye aria-hidden />
+                Show total
+              </Button>
+            </div>
+          )
+        ) : (
+          <div>
+            <div className="space-y-4" aria-live="polite">
+              {totals.groups.map((g) => (
+                <dl key={g.title} className="space-y-1 text-md">
+                  {g.rows.map((r) => (
+                    <div key={r.label} className="flex justify-between gap-6">
+                      <dt className="text-ink-secondary">{r.label}</dt>
+                      <dd className="tabular-nums text-ink">{r.amount}</dd>
+                    </div>
+                  ))}
+                  <div
+                    className={cn(
+                      "flex items-baseline justify-between gap-6 font-semibold text-ink",
+                      g.rows.length > 0 && "border-t border-line pt-1.5",
+                    )}
+                  >
+                    <dt>{g.totalLabel}</dt>
+                    <dd className="text-lg tabular-nums">
+                      {g.total} <span className="text-sm font-normal text-ink-subtle">{state.currencyCode}</span>
+                    </dd>
+                  </div>
+                </dl>
               ))}
-              <div
-                className={cn(
-                  "flex items-baseline justify-between gap-6 font-semibold text-ink",
-                  g.rows.length > 0 && "border-t border-line pt-1.5",
-                )}
-              >
-                <dt>{g.totalLabel}</dt>
-                <dd className="text-lg tabular-nums">
-                  {g.total} <span className="text-sm font-normal text-ink-subtle">{state.currencyCode}</span>
-                </dd>
+              {totals.hasGroups ? null : <p className="text-md text-ink-subtle">The total appears here once a line has a price.</p>}
+            </div>
+            {totals.hasGroups && !readOnly ? (
+              <div className="mt-2 flex justify-end">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  title="Only here. The total stays on the printed page."
+                  onClick={() => setTotalHidden(true)}
+                >
+                  <EyeOff aria-hidden />
+                  Hide total
+                </Button>
               </div>
-            </dl>
-          ))}
-          {totals.hasGroups ? null : <p className="text-md text-ink-subtle">The total appears here once a line has a price.</p>}
-        </div>
+            ) : null}
+          </div>
+        )}
       </div>
     </section>
   );
