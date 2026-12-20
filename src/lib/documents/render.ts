@@ -1,6 +1,6 @@
 import Handlebars from "handlebars";
 
-import { ADDED_CSS, completeLayout, contextForOldLayout } from "./old-layouts";
+import { ADDED_CSS, completeLayout } from "./old-layouts";
 import { type DocumentContext } from "./view-model";
 
 /**
@@ -51,10 +51,12 @@ function compile(html: string): CompiledLayout {
   let layout = cache.get(html);
   if (!layout) {
     const completed = completeLayout(hb, html);
-    const fn: HandlebarsTemplateDelegate = hb.compile(completed?.program ?? html, { strict: false });
-    layout = completed
-      ? { print: (context) => fn(contextForOldLayout(context, completed.missing)), css: ADDED_CSS }
-      : { print: (context) => fn(context), css: "" };
+    if (completed) {
+      layout = { print: completed, css: ADDED_CSS };
+    } else {
+      const fn: HandlebarsTemplateDelegate = hb.compile(html, { strict: false });
+      layout = { print: (context) => fn(context), css: "" };
+    }
     if (cache.size > 50) cache.clear();
     cache.set(html, layout);
   }

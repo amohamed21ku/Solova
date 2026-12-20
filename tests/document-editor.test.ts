@@ -156,6 +156,17 @@ const OLD_LAYOUT = `{{#each sections}}
   {{/if}}
 {{/each}}<footer>{{doc.footerNote}}</footer>`;
 
+const TABLE = `<h2>{{title}}</h2><table>{{#each lines}}<tr><td>{{description}}</td><td>{{amount}}</td></tr>{{/each}}</table>`;
+const OWN_TOTAL = `{{#if @root.totals.totalMinor}}<p>{{@root.t.total}} {{@root.totals.total}}</p>{{/if}}{{#if @root.totals.hasRecurring}}<h4>RECURRING CHARGES</h4>{{#each @root.totals.recurring}}<p>{{label}} {{amount}}</p>{{/each}}{{/if}}`;
+
+/** Other ways to write the same old layout: more than one trip through the sections. */
+const OLD_LAYOUTS: Record<string, string> = {
+  "everything in one loop": OLD_LAYOUT,
+  "tables, then totals in a second loop": `{{#each sections}}${TABLE}{{/each}}{{#each sections}}{{#if showTotalsAfter}}${OWN_TOTAL}{{/if}}{{/each}}`,
+  "a second loop naming the sections again": `{{#each sections}}${TABLE}{{/each}}<ul>{{#each @root.sections}}<li>{{title}}</li>{{/each}}</ul>`,
+  "one loop per kind": `{{#each sections}}{{#if isStandard}}${TABLE}{{/if}}{{/each}}{{#each sections}}{{#if isRecurring}}${TABLE}{{/if}}{{/each}}`,
+};
+
 const BUSINESS = { name: "MexCode", accentColor: "#1d5cff" } as never;
 
 /** The text of the printed page, in reading order. */
@@ -203,6 +214,26 @@ describe("layouts saved before monthly totals existed", () => {
     expect(text).toContain("Set-up 20% 1,000 Subtotal 1,000 VAT 20% 200 Total 1,200");
     expect(text).toContain(BREAKDOWN);
     expect(text.match(/1,200/g)).toHaveLength(1);
+  });
+
+  for (const [name, layout] of Object.entries(OLD_LAYOUTS)) {
+    it(`add the total and the text once: ${name}`, () => {
+      const once = (text: string, part: string) => expect(text.split(part).length - 1, part).toBe(1);
+      for (const work of [scope(), toTextBlock(scope())]) {
+        const text = printed(blank({ sections: [price(), work] }), layout);
+        once(text, "Total per month 600 USD");
+        once(text, "VAT 20% 100");
+        once(text, "Bug fixes");
+        expect(text).not.toContain("RECURRING CHARGES");
+        // Under the price it explains.
+        expect(text).toMatch(/Odoo ERP support.*?500 \/ month Subtotal 500/);
+      }
+    });
+  }
+
+  it("print two documents one after the other the same way", () => {
+    const state = blank({ sections: [price(), toTextBlock(scope())] });
+    for (const layout of Object.values(OLD_LAYOUTS)) expect(printed(state, layout)).toBe(printed(state, layout));
   });
 
   it("say it in Turkish", () => {
